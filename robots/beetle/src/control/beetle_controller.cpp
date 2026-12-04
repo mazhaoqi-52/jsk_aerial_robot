@@ -618,8 +618,6 @@ namespace aerial_robot_control
       return;
     }
 
-    // (Legacy per-branch bodies removed — both leader and follower now share runUnifiedControlCommon.)
-
     // ======== Unified → Leader-Follower Transition (T4.4) ========
     // Runs ONLY when we were previously in unified mode and now exited.
     // If we never entered unified (prev_unified_control_mode_ == false), there
@@ -3120,14 +3118,7 @@ namespace aerial_robot_control
     rpy_.setValue(r, p, y_angle);
     omega_ = estimator_->getAngularVel(Frame::COG, estimate_mode_);
 
-    // [Fix A] Restore the canonical cog-frame tracker pattern: rely solely on
-    // navigator_->getTargetRPY(), which is the spinal-side rate-limited target.
-    // Previously this routine overwrote x/y with beetle_navigator_->getFinalTargetBaselinkRPY(),
-    // i.e. the *unramped* final baselink target. That mismatch injected a step (up to
-    // ~0.2 rad on pitch=0.2 hover transitions) directly into the outer PID error,
-    // causing pitch_i wind-up and a cascading Z drop. Removing the override restores
-    // the same single-source-of-truth used by PoseLinearController (see
-    // pose_linear_controller.cpp:244).
+    // Track the rate-limited CoG attitude target to avoid a step in the outer PID.
     target_rpy_ = target_snapshot.rpy;
     tf::Matrix3x3 target_rot; target_rot.setRPY(target_rpy_.x(), target_rpy_.y(), target_rpy_.z());
     tf::Vector3 target_baselink_rpy = beetle_navigator_->getFinalTargetBaselinkRPY();

@@ -585,67 +585,6 @@ def create_constant_distance_trajectory(current_uav_pos, current_uav_yaw, valve_
     )
 
 
-class AlignToGraspTrajectory:
-    """Legacy align trajectory (deprecated - use insertion optimizer)."""
-    
-    def __init__(self, approach_duration, valve_center, valve_pose_yaw, grasp_height, 
-                 valve_radius=0.1225, valve_beam_width=0.0185, 
-                 end_effector_offset_x=0.246, end_effector_offset_y=0.0, end_effector_offset_z=0.0743823,
-                 claw_separation=0.150, rotation_direction=1, insertion_offset=0.015):
-        self.approach_duration = approach_duration
-        self.valve_center = valve_center
-        self.valve_pose_yaw = valve_pose_yaw
-        self.grasp_height = grasp_height
-        self.valve_radius = valve_radius
-        self.rotation_direction = rotation_direction
-        self.insertion_offset = insertion_offset
-        self.end_effector_offset_x = end_effector_offset_x
-        self.end_effector_offset_y = end_effector_offset_y
-        self.end_effector_offset_z = end_effector_offset_z
-        self._trajectory = None
-        self._target_body_pos = None
-        self._target_body_yaw = None
-        
-    def calculate_grasp_position_and_yaw(self):
-        """Calculate grasp position and yaw."""
-        center_x, center_y, center_z = self.valve_center
-        target_distance = self.valve_radius + self.end_effector_offset_x
-        target_angle = self.valve_pose_yaw + pi
-        
-        body_target_x = center_x + target_distance * cos(target_angle)
-        body_target_y = center_y + target_distance * sin(target_angle)
-        body_target_z = self.grasp_height
-        
-        end_effector_x = body_target_x + self.end_effector_offset_x * cos(target_angle)
-        end_effector_y = body_target_y + self.end_effector_offset_x * sin(target_angle)
-        end_effector_z = body_target_z + self.end_effector_offset_z
-        
-        return ((body_target_x, body_target_y, body_target_z), target_angle, 
-                (end_effector_x, end_effector_y, end_effector_z))
-    
-    def set_start_position(self, start_pos):
-        """Set start position and generate trajectory."""
-        self._target_body_pos, self._target_body_yaw, _ = self.calculate_grasp_position_and_yaw()
-        self._trajectory = PolynomialTrajectory(self.approach_duration)
-        self._trajectory.generate_trajectory(start_pos, self._target_body_pos)
-        
-    def get_next_position_and_yaw(self):
-        """Get next position and yaw."""
-        if self._trajectory is None:
-            return None
-        pos = self._trajectory.evaluate()
-        return (pos, self._target_body_yaw) if pos else None
-    
-    def get_next_position(self):
-        """Get next position."""
-        result = self.get_next_position_and_yaw()
-        return result[0] if result else None
-    
-    def is_complete(self):
-        """Check if trajectory is complete."""
-        return self.get_next_position() is None
-
-
 class ConstantDistanceValveRotationTrajectory(ValveRotationTrajectory):
     """Legacy compatibility class - use ValveRotationTrajectory instead."""
     

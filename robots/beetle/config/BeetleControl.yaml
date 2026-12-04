@@ -28,9 +28,6 @@ controller:
   unified_command_stall_trace_duration: 0.25
   unified_heartbeat_pub_interval: 0.2    # rosbag-visible unified stage heartbeat [s], <=0 disables
 
-  # v4: seed_bucket / z_ki_boost machinery removed — bumpless transfer (de-gravity)
-  # handles LF↔unified switching directly in initUnifiedMode().
-
   # ========== Formation Momentum Observer ==========
   # Formation-level external wrench estimation using the existing PC-side
   # allocation-model wrench (A * f) about assembly_cog.

@@ -181,7 +181,6 @@ def get_alloc_mtx_assembled(n_modules, module_spacing=DEFAULT_MODULE_SPACING):
 def get_alloc_mtx_single():
     """
     Generate allocation matrix for single module (for comparison).
-    This is equivalent to get_alloc_mtx_tilt_qd() in analyze_allocation.py.
     """
     return get_alloc_mtx_assembled(n_modules=1, module_spacing=0.0)
 

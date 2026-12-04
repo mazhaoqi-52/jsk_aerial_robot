@@ -23,9 +23,6 @@ controller:
   unified_external_wrench_feedback_settle_pos: 0.08   # [m/rad], learn observer bias only near hover equilibrium
   unified_external_wrench_feedback_settle_vel: 0.12   # [m/s, rad/s], learn observer bias only when slow
 
-  # v4: seed_bucket / z_ki_boost machinery removed — bumpless transfer (de-gravity)
-  # handles LF↔unified switching directly in initUnifiedMode().
-
   # ========== Formation Momentum Observer ==========
   # Formation-level external wrench estimation using realized wrench from allocation.
   # Feedback is bias-corrected, hover-settled, and injected only as a low-weight

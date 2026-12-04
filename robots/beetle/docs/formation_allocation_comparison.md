@@ -252,21 +252,8 @@ test target requires a test ROS master; use an isolated port, not a live robot's
 master. `python3 robots/beetle/test/test_set_unified_mode.py -v` uses mocks and
 does not connect to ROS or instantiate task state machines.
 
-### Implementation verification (2026-10-28)
+### Known test failure
 
-- Both modified C++ translation units compile, and the controller shared library
-  and allocation-test binary link against the existing workspace dependencies.
-  Verification artifacts were written under `/tmp`, without installing into the
-  workspace's build/devel products or replacing a running controller.
-- The eight Python CLI/shared-interface checks pass without ROS connections.
-- Seventeen C++ tests ran against a temporary isolated test master: sixteen pass,
-  including all five added tests. The existing
-  `SecondaryReferencePreservesDesiredWrenchWhenCogIsTilted` test fails with
-  residual `9.80112` in both assertions. Recompiling the saved pre-change source
-  and its original header/tests reproduces the identical failure (eleven of
-  twelve baseline tests pass). The existing QP secondary-reference behavior was
-  preserved; fixing it would be a separate change to the reviewed QP baseline.
-- Python syntax and `git diff --check` pass. No Gazebo, assembly, task launch,
-  real control-mode service call, or experiment comparison was performed.
-- Actual bag publication rates, interface time alignment and all three complete
-  task state machines remain subject to the manual validation above.
+The 2026-10-28 baseline recorded a residual of `9.80112` in both assertions
+of `SecondaryReferencePreservesDesiredWrenchWhenCogIsTilted`. The same failure
+was reproduced with the source and test from before the allocator comparison.

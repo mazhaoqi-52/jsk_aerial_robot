@@ -370,14 +370,12 @@ void BeetleNavigator::naviCallback(const aerial_robot_msgs::FlightNavConstPtr & 
       if(msg->target == aerial_robot_msgs::FlightNav::BASELINK)
         {
 
-          /* check the transformation */
           tf::Transform cog2baselink_tf;
           tf::transformKDLToTF(robot_model_->getCog2Baselink<KDL::Frame>(), cog2baselink_tf);
           target_cog_pos -= cog2baselink_tf.getOrigin();
         }
       else if(msg->target == CONTACT_POINT)
         {
-          /* check the transformation */
           tf::Transform cog2cp_tf;
           tf::transformKDLToTF(beetle_robot_model_->getCog2Cp<KDL::Frame>(), cog2cp_tf);
           target_cog_pos -= cog2cp_tf.getOrigin();
@@ -393,14 +391,12 @@ void BeetleNavigator::naviCallback(const aerial_robot_msgs::FlightNavConstPtr & 
       if(msg->target == aerial_robot_msgs::FlightNav::BASELINK)
         {
 
-          /* check the transformation */
           tf::Transform cog2baselink_tf;
           tf::transformKDLToTF(robot_model_->getCog2Baselink<KDL::Frame>(), cog2baselink_tf);
           target_cog_pos -= cog2baselink_tf.getOrigin();
         }
       else if(msg->target == CONTACT_POINT)
         {
-          /* check the transformation */
           tf::Transform cog2cp_tf;
           tf::transformKDLToTF(beetle_robot_model_->getCog2Cp<KDL::Frame>(), cog2cp_tf);
           target_cog_pos -= cog2cp_tf.getOrigin();
@@ -457,11 +453,7 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
 
   if(force_att_control_flag_) return;
 
-  // ======== Unified Control Mode Navigation ========
-  // In unified mode, user-facing positions are assembly-CoG targets. Store the
-  // equivalent module-CoG target internally so the unified controller can
-  // reconstruct the same target formation CoG before solving one formation
-  // allocation and slicing the result for this module.
+  // Convert incoming assembly-CoG targets to module-CoG targets for local control.
   if (getUnifiedControlMode() &&
       (getModuleState() == LEADER || getModuleState() == FOLLOWER)) {
 
@@ -633,7 +625,7 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
     return;  // Done — skip leader-follower path below
   }
 
-  // ======== Leader-Follower Mode Navigation (original path) ========
+  // Leader-follower navigation
   std::lock_guard<std::recursive_mutex> target_lock(target_mutex_);
 
   /* yaw */
@@ -667,7 +659,6 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
             ROS_ERROR("[Nav] Only cog frame is available during assembled state!");
             return;
 
-            /* check the transformation */
             tf::Transform cog2baselink_tf;
             tf::transformKDLToTF(robot_model_->getCog2Baselink<KDL::Frame>(), cog2baselink_tf);
             target_cog_pos -= tf::Matrix3x3(tf::createQuaternionFromYaw(getTargetRPY().z()))
@@ -675,7 +666,6 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
           }
         else if(msg->target == CONTACT_POINT)
           {
-            /* check the transformation */
             tf::Transform cog2cp_tf;
             tf::transformKDLToTF(beetle_robot_model_->getCog2Cp<KDL::Frame>(), cog2cp_tf);
             target_cog_pos -= cog2cp_tf.getOrigin();
@@ -795,10 +785,6 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
   /* z */
   if(msg->pos_z_nav_mode == aerial_robot_msgs::FlightNav::VEL_MODE)
     {
-      /* special */
-      // addTargetPosZ(msg->target_pos_diff_z);
-      // setTargetVelZ(0);
-      // Support VEL control for Z axis in  assembly mode
       setTargetVelZ(msg->target_vel_z);
       teleop_reset_time_ = teleop_reset_duration_ + ros::Time::now().toSec();
     }
@@ -810,14 +796,12 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
           ROS_ERROR("[Nav] Only CoG can be set as a target frame during assembled state!");
           return;
 
-          /* check the transformation */
           tf::Transform cog2baselink_tf;
           tf::transformKDLToTF(robot_model_->getCog2Baselink<KDL::Frame>(), cog2baselink_tf);
           target_cog_pos -= cog2baselink_tf.getOrigin();
         }
       else if(msg->target == CONTACT_POINT)
         {
-          /* check the transformation */
           tf::Transform cog2cp_tf;
           tf::transformKDLToTF(beetle_robot_model_->getCog2Cp<KDL::Frame>(), cog2cp_tf);
           target_cog_pos -= cog2cp_tf.getOrigin();
@@ -873,7 +857,6 @@ void BeetleNavigator::update()
   rotateContactPointFrame();
   calcCenterOfMoving();
   
-  // Publish assembly CoG odom
   calculateAndPublishAssemblyCoGOdom();
   
   GimbalrotorNavigator::update();
@@ -910,10 +893,7 @@ void BeetleNavigator::calcCenterOfMoving()
     module_state_snapshot = module_state_;
     pre_assembled_modules_snapshot = pre_assembled_modules_;
   }
-  // Mass-weighted center: matches BeetleUnifiedController::updateFormationGeometry().
-  // Without weighting the navigator's Cog2CoM_ drifts ~5 mm from the controller's
-  // formation_cog_offset_ under asymmetric per-module masses, opening a residual
-  // bias in assemblyNavCallback's CoG↔CoM target conversion.
+  // Match the controller's mass-weighted formation CoG when module masses differ.
   Eigen::Vector3f center_of_moving = Eigen::Vector3f::Zero();
   int assembled_module = 0;
   bool all_module_masses_ready = true;
@@ -1021,7 +1001,6 @@ void BeetleNavigator::calcCenterOfMoving()
   bool reconfig_flag = false;
   if(control_flag_snapshot){
     Eigen::Vector3f cog_com_dist(center_of_moving.norm() * center_of_moving.x()/fabs(center_of_moving.x()),0,0);
-    // ROS_INFO_STREAM("cog_com_dist is " << cog_com_dist.transpose());
     tf.transform.translation.x = cog_com_dist.x();
     tf.transform.translation.y = cog_com_dist.y();
     tf.transform.translation.z = cog_com_dist.z();
@@ -1061,10 +1040,7 @@ void BeetleNavigator::calcCenterOfMoving()
 
 void BeetleNavigator::convertTargetPosFromCoG2CoM()
 {
-  // In unified control mode, the controller manages target positions directly
-  // in formation CoG frame. The old CoG→CoM conversion is specific to the
-  // leader-follower architecture and must be bypassed to avoid corrupting
-  // the formation-level position reference.
+  // Unified targets already account for formation geometry. Apply this CoG-to-CoM conversion only in LF mode.
   const bool unified_control_mode = getUnifiedControlMode();
   if (unified_control_mode) return;
 
@@ -1076,8 +1052,6 @@ void BeetleNavigator::convertTargetPosFromCoG2CoM()
   tf::matrixEigenToTF(beetle_robot_model_->getCogDesireOrientation<Eigen::Matrix3d>(),cog_orientation_tf);
   tf::Vector3 com_conversion = cog_orientation_tf *  tf::Matrix3x3(tf::createQuaternionFromYaw(getTargetRPY().z())) * cog2com_tf.getOrigin();
 
-  // [EXIT_DIAG] Log CoG→CoM conversion details after exiting unified mode
-  // This helps trace whether com_conversion is causing target position drift
   if (was_unified_for_diag_ && !unified_control_mode) {
     cog2com_diag_count_ = 0;  // start logging on transition
   }
@@ -1176,7 +1150,6 @@ void BeetleNavigator::rosParamInit()
   my_name_.pop_back(); // extract common robot name
 }
 
-// Assembly CoG odom calculation and publishing
 void BeetleNavigator::calculateAndPublishAssemblyCoGOdom()
 {
   if(!publish_assembly_odom_) return;
@@ -1187,7 +1160,6 @@ void BeetleNavigator::calculateAndPublishAssemblyCoGOdom()
   std::vector<int> assembled_ids = getAssemblyIds();
   if(assembled_ids.empty()) return;
   
-  // Calculate CoG position (weighted average)
   Eigen::Vector3d cog_pos = calculateAssemblyCoGPosition();
   if (!cog_pos.allFinite()) {
     ROS_WARN_THROTTLE(
@@ -1196,10 +1168,8 @@ void BeetleNavigator::calculateAndPublishAssemblyCoGOdom()
     return;
   }
   
-  // Calculate CoG orientation (quaternion average)
   Eigen::Quaterniond cog_quat = calculateAssemblyCoGOrientation();
   
-  // Fill Odometry message
   assembly_cog_odom_.header.stamp = ros::Time::now();
   assembly_cog_odom_.header.frame_id = "world";
   assembly_cog_odom_.child_frame_id = "assembly_cog";
@@ -1213,7 +1183,6 @@ void BeetleNavigator::calculateAndPublishAssemblyCoGOdom()
   assembly_cog_odom_.pose.pose.orientation.z = cog_quat.z();
   assembly_cog_odom_.pose.pose.orientation.w = cog_quat.w();
   
-  // Publish
   assembly_cog_odom_pub_.publish(assembly_cog_odom_);
 }
 
@@ -1312,6 +1281,5 @@ Eigen::Quaterniond BeetleNavigator::calculateAssemblyCoGOrientation()
 }
 
 
-/* plugin registration */
 #include <pluginlib/class_list_macros.h>
 PLUGINLIB_EXPORT_CLASS(aerial_robot_navigation::BeetleNavigator, aerial_robot_navigation::BaseNavigator);

@@ -23,36 +23,27 @@ controller:
   unified_external_wrench_feedback_settle_pos: 0.08   # [m/rad], learn observer bias only near hover equilibrium
   unified_external_wrench_feedback_settle_vel: 0.12   # [m/s, rad/s], learn observer bias only when slow
 
-  # ========== Formation Momentum Observer ==========
-  # Formation-level external wrench estimation using realized wrench from allocation.
-  # Feedback is bias-corrected, hover-settled, and injected only as a low-weight
-  # task-space disturbance-rejection objective.
-  # Observer gain = bandwidth: higher → faster but noisier. Start conservative.
+  # Estimate external wrench about the formation CoG from the PC allocation model (A * f).
   formation_observer:
     force_observer_gain: 3.0       # K_f: observer gain for force channel [1/s]
     torque_observer_gain: 2.5      # K_t: observer gain for torque channel
-    enable_force_observer: true    # V1: enable 3D force estimation
-    enable_torque_observer: true   # V2: enable torque estimation
+    enable_force_observer: true
+    enable_torque_observer: true
     est_force_lpf_cutoff_freq: 0.5
     est_torque_lpf_cutoff_freq: 0.5
     ff_ramp_seconds: 1.0           # short LF-like gate ramp without a hard step
 
   yaw_alloc_weight: 0.5    # Scale wrench_acc(5) before allocation. 1.0=original, <1=reduce yaw→base_thrust coupling
 
-  # Leader-only compact log for aerial towing validation. Prints only while a
-  # nonzero formation_desired_wrench is active.
+  # Log towing diagnostics on the leader while the formation wrench is active.
   unified_towing_debug_log: true
   unified_towing_debug_log_period: 1.0
-  # Spinal owns roll/pitch P+D. The formation QP receives only the slow PC
-  # I-term in its control target; task wrench is tracked by a separate soft objective.
 
-  # Constrained QP allocation (F2) — off by default, pseudo-inverse fallback used when false
+  # Allocate [fx, fz] per rotor.
   use_constrained_alloc: true
   alloc_lambda: 1.0e-2          # secondary weight toward the balanced/task-consistent reference
   alloc_t_max: 21.0             # per-rotor thrust upper bound [N]
   alloc_gimbal_limit_deg: 75.0  # gimbal angle hard limit [deg] (< 90° to avoid atan2 singularity at f_z≈0)
-  # Spidar-style secondary costs: regularize around the balanced/task-consistent
-  # reference before using actuator margin.
   alloc_rate_weight: 2.0e-2     # soft penalty on |f[k] - f[k-1]|
   alloc_rate_limit: 0.0         # hard per-cycle component delta limit [N]; 0 disables
   alloc_direction_rate_limit_deg: 0.0  # hard per-cycle gimbal direction band [deg]; soft fx-rate is preferred
@@ -71,8 +62,7 @@ controller:
   alloc_interface_force_limit: 70.0
   alloc_interface_torque_limit: 15.0
   alloc_priority_enabled: false
-  # Spidar-style task tracking: axes with nonzero desired wrench and task weight
-  # >= min_weight are narrow hard bands; effort/rate/balance stay secondary.
+  # Apply hard bands on commanded task axes whose weight reaches the configured minimum.
   alloc_task_priority_enabled: true
   alloc_task_priority_min_weight: 0.5
   # Hard 6D wrench tracking bands [Fx,Fy,Fz,Tx,Ty,Tz] in acceleration space.
@@ -95,10 +85,8 @@ controller:
   xy:
     p_gain: 2.0
     i_gain: 0.2
-    d_gain: 2.5       # F-6: 3.0→2.5  D_body_y (std=0.016) is now the largest D-term
-                       # across all axes. 17% gain cut + stronger LPF to reduce bt0/tgtA.
-    err_d_lpf_cutoff_freq: 3.5  # F-6: 6→3.5Hz  Same strategy as Z (F-5).
-                                # Slightly higher than Z's 3Hz since XY needs faster response.
+    d_gain: 2.5
+    err_d_lpf_cutoff_freq: 3.5  # XY velocity-error filter cutoff [Hz]
     limit_sum: 8.0  # each module share ≈ F_total/3/mass ≈ 2.2 m/s², PID ~2-3 → ~5 total
     limit_p: 12.0
     limit_i: 8.0  # match limit_sum to prevent integral windup
@@ -107,12 +95,8 @@ controller:
   z:
     p_gain: 5.0
     i_gain: 1.0
-    d_gain: 2.0       # F-5a: 2.5→2.0  Z D-term accounts for 100% of pid_body_z variance
-                       # (std=0.014, pk-pk=0.072), which dominates bt0 oscillation.
-                       # 20% gain reduction + stronger LPF aims to cut D_body_z std by ~44%.
-    err_d_lpf_cutoff_freq: 3.0  # F-5b: 6→3Hz  More aggressive filtering on Z velocity error.
-                                # 3Hz still passes real altitude disturbances (< ~1Hz)
-                                # but rejects 5-10Hz sensor noise that was leaking through.
+    d_gain: 2.0
+    err_d_lpf_cutoff_freq: 3.0  # Z velocity-error filter cutoff [Hz]
     limit_err_p: 1.0
     limit_sum: 25.0 # N for clamping thrust force
     limit_p: 25.0
@@ -153,7 +137,6 @@ controller:
 
     need_d_control: true
 
-  # ========== Unified mode PID overrides ==========
   # Applied when entering unified control mode; restored on exit.
   # P+D are sent to each module's spinal for 1000Hz inner-loop tracking.
   # I-term is retained on PC for slow formation-level bias correction.
@@ -177,9 +160,6 @@ controller:
 
   unified_xy:
     p_gain: 3.0
-    # Three-module unified simulation tuning (2026-07-30):
-    # 2.0/0.05/2.5 -> 3.0/0.05/3.0 reduced slow lemniscate XYZ
-    # tracking RMS by 34%, while keeping 0.10 m XY step overshoot below 9%.
     i_gain: 0.05
     d_gain: 3.0
     limit_sum: 8.0
@@ -189,8 +169,6 @@ controller:
 
   unified_z:
     p_gain: 6.0
-    # 5.0/0.2/3.0 -> 6.0/0.2/3.3 reduced fast lemniscate Z RMS
-    # by 17%, with 0.10 m step overshoot below 9% and ~2 s settling.
     i_gain: 0.2
     d_gain: 3.3
     limit_sum: 25.0
@@ -199,8 +177,6 @@ controller:
     limit_d: 25.0
 
   unified_yaw:
-    # 5.0/1.0/4.0 -> 7.0/0.2/4.0 reduced 0.10 rad step overshoot
-    # from 18-30% to about 5-6%, while shortening the response.
     p_gain: 7.0
     i_gain: 0.2
     d_gain: 4.0

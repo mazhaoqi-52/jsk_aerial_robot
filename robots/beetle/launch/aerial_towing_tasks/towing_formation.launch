@@ -1,6 +1,5 @@
 <?xml version="1.0"?>
 <launch>
-  ###########  launch config  ###########
   <arg name="real_machine" default="False"/>
   <arg name="simulation"   default="True"/>
 
@@ -27,7 +26,6 @@
     <arg name="load_yaw"      value="$(arg load_yaw)"/>
   </include>
 
-  ###########  Parameters  ###########
   <arg name="towing_distance" default="0.6"
        doc="Target towing distance (m)"/>
   <arg name="towing_force"    default="5.0"
@@ -74,7 +72,6 @@
        doc="Maximum feedforward unload duration (s)"/>
   <arg name="debug" default="false"/>
 
-  ###########  Demo  ###########
   <node name="formation_load_towing" pkg="beetle" type="load_towing_formation.py"
         output="screen">
     <param name="module_ids"      value="$(arg module_ids)"/>

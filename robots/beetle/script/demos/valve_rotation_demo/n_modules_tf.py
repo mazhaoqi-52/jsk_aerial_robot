@@ -13,12 +13,9 @@ import math
 class NModuleTFCalculator:
     def __init__(self, module_ids_str=None, end_effector_module_id=None,
                  end_effector_offset_body=None):
-        # Resolve ROS parameters at construction time, after rospy.init_node().
-        # Evaluating get_param in the function signature made merely importing
-        # this reusable geometry module contact the ROS master.
+        # Read ROS parameters after node initialization so this module can be imported offline.
         if module_ids_str is None:
             module_ids_str = rospy.get_param("~module_ids", "1,2")
-        # Parse module IDs and determine assembly parameters
         self.module_ids = [
             int(x.strip()) for x in str(module_ids_str).split(',')
             if x.strip()]
@@ -51,9 +48,7 @@ class NModuleTFCalculator:
                         for value in end_effector_offset_body)):
             raise ValueError("end_effector_offset_body must contain 3 finite numbers")
 
-        # Legacy valve/towing code calls this Python-side EE carrier the
-        # "leader".  Keep the alias, but do not confuse it with the C++
-        # assembly leader that receives formation wrench commands.
+        # Here 'leader' names the EE carrier. Wrench commands are routed to the C++ assembly leader.
         self.leader_id = self.end_effector_module_id
         
         rospy.loginfo(f"Initialized NModuleTFCalculator:")
@@ -62,7 +57,6 @@ class NModuleTFCalculator:
         rospy.loginfo(
             f"  End-effector module ID: {self.end_effector_module_id}")
         
-        # Physical parameters for valve rotation task
         self.claw_separation = 0.150  # Distance between left and right claws (updated from 168.8mm to 150mm)
         self.half_claw_separation = self.claw_separation / 2
         self.valve_inner_radius = 0.100  # Valve inner radius in meters
@@ -97,22 +91,14 @@ class NModuleTFCalculator:
             dict: Transform information with 'offset_x', 'offset_y', 'offset_z'
         """
         if self.number_of_modules == 1:
-            # Single UAV case - no assembly offset
             return {'offset_x': 0.0, 'offset_y': 0.0, 'offset_z': 0.0}
-        
-        # Calculate the selected host's position relative to assembly center.
-        # For n modules: positions are at -d*(n-1)/2, -d*(n-3)/2, ..., +d*(n-1)/2
-        # where d = module_distance
         
         # Use input order as physical arrangement (X-axis small to large).
         host_index = self.module_ids.index(self.end_effector_module_id)
         
-        # Host position relative to assembly center.
-        # Assembly center is at index position (n-1)/2
         assembly_center_index = (self.number_of_modules - 1) / 2.0
         host_offset_index = host_index - assembly_center_index
         
-        # Convert index offset to physical distance (X-axis in body frame)
         offset_x = host_offset_index * self.module_distance
         
         return {
@@ -264,21 +250,18 @@ class NModuleTFCalculator:
         """
         rospy.loginfo("=== Testing Coordinate Transformations ===")
         
-        # Test 1: Forward transform (Assembly -> End-effector)
         end_effector_pos = self.transform_assembly_to_end_effector(test_assembly_pos, test_assembly_yaw)
         
         rospy.loginfo(f"Test assembly position: {test_assembly_pos}")
         rospy.loginfo(f"Test assembly yaw: {math.degrees(test_assembly_yaw):.1f}°")
         rospy.loginfo(f"Calculated end-effector position: {end_effector_pos}")
         
-        # Test 2: Calculate individual transform components
         assembly_to_leader = self.calculate_assembly_to_leader_transform()
         leader_to_ee = self.calculate_leader_to_end_effector_transform(test_assembly_yaw)
         
         rospy.loginfo(f"Assembly to leader offset: {assembly_to_leader}")
         rospy.loginfo(f"Leader to end-effector offset: {leader_to_ee}")
         
-        # Test 3: Verify expected distances
         distance_assembly_to_ee = math.sqrt(
             (end_effector_pos[0] - test_assembly_pos[0])**2 + 
             (end_effector_pos[1] - test_assembly_pos[1])**2 + 
@@ -295,7 +278,6 @@ class NModuleTFCalculator:
         rospy.loginfo(f"Expected distance Assembly->EE: {expected_distance:.4f}m")
         rospy.loginfo(f"Distance error: {abs(distance_assembly_to_ee - expected_distance):.6f}m")
         
-        # Test 4: Configuration-specific tests
         if self.number_of_modules == 2:
             expected_assembly_to_leader_x = self.module_distance / 2
             actual_offset_x = abs(assembly_to_leader['offset_x'])
@@ -307,7 +289,6 @@ class NModuleTFCalculator:
             actual_offset_x = assembly_to_leader['offset_x']
             rospy.loginfo(f"3-UAV config: Expected leader offset {expected_assembly_to_leader_x:.3f}m, got {actual_offset_x:.3f}m")
         
-        # Test 5: Different yaw angles
         test_yaws = [0, math.pi/4, math.pi/2, math.pi, -math.pi/2]
         rospy.loginfo("Testing different yaw angles:")
         for yaw in test_yaws:
@@ -319,23 +300,19 @@ class NModuleTFCalculator:
         return True
 
 
-# Usage example and testing
 if __name__ == "__main__":
     rospy.init_node("n_module_tf_test")
     
-    # Test with different configurations
     test_configs = ["2,3", "1,2,3", "1"]
     
     for config in test_configs:
         rospy.loginfo(f"\n=== Testing configuration: {config} ===")
         
-        # Set test parameter
         rospy.set_param("~module_ids", config)
         
         calculator = NModuleTFCalculator()
         
         if calculator.validate_module_configuration():
-            # Test transform calculation
             test_assembly_pos = (2.5, 0.0, 1.5)  # Example position
             test_assembly_yaw = 0.0  # Facing forward
             

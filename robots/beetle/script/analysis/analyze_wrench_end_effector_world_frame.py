@@ -41,9 +41,6 @@ from analyze_allocation_assembled import (
     GRAVITY,
 )
 
-# ------------------------------------------------------------------------
-# CONSTANTS & DEFAULT CONFIG
-# ------------------------------------------------------------------------
 THRUST_MAX = DEFAULT_THRUST_MAX  # Maximum thrust per rotor [N]
 THRUST_MIN = 0.0  # Minimum thrust per rotor [N]
 WRENCH_ERROR_LIMIT = 1e-2  # Acceptable wrench error tolerance
@@ -61,7 +58,6 @@ DEFAULT_CONFIG = {
     "end_effector_offset": {"x": 0.26, "y": 0.0, "z": 0.0},
 }
 
-# Get default config file path using rospkg
 rospack = rospkg.RosPack()
 DEFAULT_CONFIG_FILE = os.path.join(rospack.get_path("beetle"), "config", "config_wrench_analysis.yaml")
 
@@ -82,9 +78,6 @@ def load_config(config_path=None):
         print(f"Loaded config from: {config_path}")
     
     return config
-
-
-# ------------------------------------------------------------------------
 
 
 def check_ee_wrench_available(
@@ -226,7 +219,6 @@ def find_max_ee_wrench_for_orientation_world(
             # For torque mode, still need gravity compensation for hovering
             tgt_cog_wrench[0:3, 0] += fg_b
 
-        # Check if this wrench is achievable
         n_vars = 2 * n_rotors
         x = cp.Variable(n_vars)
         objective = cp.Minimize(cp.sum_squares(alloc_mtx @ x - tgt_cog_wrench[:, 0]))
@@ -312,10 +304,8 @@ Examples:
 
     args = parser.parse_args()
 
-    # Load config
     config = load_config(args.config)
 
-    # Override with command line arguments
     if args.mode is not None:
         config["mode"] = args.mode
     if args.n_modules is not None:
@@ -339,7 +329,6 @@ Examples:
     if args.save_to_npz:
         config["save_to_npz"] = True
 
-    # Extract config values
     mode = config["mode"]
     n_modules = config["n_modules"]
     module_spacing = config["module_spacing"]
@@ -354,14 +343,12 @@ Examples:
         config["end_effector_offset"]["z"],
     ]
 
-    # Validate ee_module
     if ee_module < 0 or ee_module >= n_modules:
         raise ValueError(f"ee_module ({ee_module}) must be in range [0, {n_modules-1}]")
 
     # Calculate EE position in combined body frame
     r_ee = get_end_effector_position(ee_module, ee_offset, n_modules, module_spacing)
 
-    # Get physical parameters
     phys_params = get_assembled_physical_params(n_modules, module_spacing)
     
     # Gravity vector in world frame
@@ -377,13 +364,11 @@ Examples:
     print(f"Total mass: {phys_params['total_mass']:.3f} kg")
     print(f"Gravity compensation: {fg_w[2]:.2f} N")
 
-    # Load allocation matrix
     alloc_mat = get_alloc_mtx_assembled(n_modules, module_spacing)
     n_rotors = 4 * n_modules
 
     print(f"Allocation matrix shape: {alloc_mat.shape}")
 
-    # Create grids
     yaw_list = np.linspace(-180, 180, int(360 / resolution) + 1)
     pitch_list = np.linspace(0, 180, int(180 / resolution) + 1)
 
@@ -414,7 +399,6 @@ Examples:
         result_map[i, :] = min(max_val_list)
         print(f"[EE World {mode.capitalize()}] Completed pitch = {pitch_deg:.1f}°")
 
-    # Save to file
     if save_to_npz:
         filename = f"ee_world_{mode}_map_{n_modules}modules_ee{ee_module}.npz"
         np.savez(
@@ -433,7 +417,7 @@ Examples:
         )
         print(f"Saved to '{filename}'.")
 
-    # ---------- Plotting 3D surface ----------
+    # End-effector wrench envelope.
     dirs = []
     mags = []
     for i, pitch_deg in enumerate(pitch_list):
@@ -488,7 +472,7 @@ Examples:
     fig.savefig(fig_filename, bbox_inches="tight", pad_inches=0.3, dpi=150)
     print(f"Saved figure to '{fig_filename}'.")
 
-    # ---------- 2D X–Z projection scatter plot ----------
+    # X-Z projection.
     fig2 = plt.figure(figsize=(5, 4))
     ax2 = fig2.add_subplot(111)
     sc2 = ax2.scatter(endpoints[:, 0], endpoints[:, 2], c=mags, cmap="viridis", s=8)
@@ -507,7 +491,6 @@ Examples:
     fig2.savefig(fig2_filename, bbox_inches="tight", pad_inches=0.3, dpi=150)
     print(f"Saved figure to '{fig2_filename}'.")
 
-    # Print summary statistics
     print("\n" + "=" * 60)
     print("Summary Statistics")
     print("=" * 60)

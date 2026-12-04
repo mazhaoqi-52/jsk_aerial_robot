@@ -12,8 +12,6 @@ from geometry_msgs.msg import PoseStamped
 import numpy as np
 import tf
 
-#### state classes ####
-
 """
 Contact -> Standby -> Approach -> Assembly
              ^            |          |
@@ -24,13 +22,10 @@ class ContactState(smach.State):
         smach.State.__init__(self, outcomes=['done','in_process'])
         self.edge_module = edge_module
 
-        # tf listener and broadcaster
         self.listener = tf.TransformListener()
         self.br = tf.TransformBroadcaster()
-        # publisher
         self.edge_nav_pub = rospy.Publisher(self.edge_module+"/uav/nav", FlightNav, queue_size=10)
         self.edge_att_pub = rospy.Publisher(self.edge_module+"/final_target_baselink_rot", DesireCoord, queue_size=10)
-        # parameters
         self.target_x = 3.3
         self.target_y = 1.5
         self.target_z = 1.0
@@ -91,13 +86,10 @@ class StandbyState(smach.State):
         #rosparams
         self.leader =  leader
         self.follower =  follower
-        # tf listener and broadcaster
         self.listener = tf.TransformListener()
         self.br = tf.TransformBroadcaster()
-        # publisher
         self.follower_nav_pub = rospy.Publisher(self.follower+"/uav/nav", FlightNav, queue_size=10)
         self.follower_att_pub = rospy.Publisher(self.follower+"/final_target_baselink_rot", DesireCoord, queue_size=10)
-        # parameters
         self.frame_size = 0.52
         self.x_offset = 0.02
         self.y_offset = 0
@@ -114,8 +106,6 @@ class StandbyState(smach.State):
         self.att_error_tol = np.array([self.roll_tol, self.pich_tol, self.yaw_tol]) # attitude error torelance
 
     def execute(self, userdata):
-        # rospy.loginfo('Executing state STATE1')
-        # rospy.sleep(2.0)
 
         # calculate now follower position in leader coordinate
         #TODO: determine leader namespace dynamically
@@ -175,16 +165,12 @@ class StandbyState(smach.State):
 class ApproachState(smach.State):
     def __init__(self,leader,follower):
         smach.State.__init__(self, outcomes=['done','in_process','fail'])
-        # rosparam
         self.leader =  leader
         self.follower =  follower
-        # tf listener and broadcaster
         self.listener = tf.TransformListener()
         self.br = tf.TransformBroadcaster()
-        # publisher
         self.follower_nav_pub = rospy.Publisher(self.follower+"/uav/nav", FlightNav, queue_size=10)
         self.follower_att_pub = rospy.Publisher(self.follower+"/final_target_baselink_rot", DesireCoord, queue_size=10)
-        # parameters
         self.frame_size = 0.52
         self.x_offset = 0
         self.y_offset = 0
@@ -209,8 +195,6 @@ class ApproachState(smach.State):
         self.att_danger_thre = np.array([self.roll_danger_thre, self.pich_danger_thre, self.yaw_danger_thre]) # attitude danger threshold
 
     def execute(self, userdata):
-        # rospy.loginfo('Executing state STATE1')
-        # rospy.sleep(2.0)
 
         # calculate now follower position in leader coordinate
         #TODO: determine leader namespace dynamically
@@ -268,10 +252,8 @@ class ApproachState(smach.State):
 class AssemblyState(smach.State):
     def __init__(self,leader,follower):
         smach.State.__init__(self, outcomes=['done'])
-        # rosparam
         self.leader =  leader
         self.follower =  follower
-        # publisher
         self.follower_peg_pub = rospy.Publisher(self.follower+"/peg_insertion", Bool, queue_size=10)
         self.follower_docking_pub = rospy.Publisher(self.follower+"/docking_cmd", Bool, queue_size=10)
         self.follower_nav_pub = rospy.Publisher(self.follower+"/uav/nav", FlightNav, queue_size=10)
@@ -283,7 +265,6 @@ class AssemblyState(smach.State):
         rospy.sleep(2.0)
         return 'done'
 
-#### main class ####
 class AssembleDemo():
     def __init__(self):
         rospy.init_node("assemble_demo")
@@ -291,7 +272,6 @@ class AssembleDemo():
     def main(self):
         sm_top = smach.StateMachine(outcomes=['succeeded'])
         with sm_top:
-            # contact
             smach.StateMachine.add('ContactState', ContactState(edge_module='beetle4'), transitions={'done':'StandbyState_3_4', 'in_process':'ContactState'})
 
             # module3 -> module4

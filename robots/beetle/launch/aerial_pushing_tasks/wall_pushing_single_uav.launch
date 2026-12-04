@@ -1,12 +1,6 @@
 <?xml version="1.0"?>
 <launch>
-  <!--
-    Single-UAV wrench-adaptive pushing validation.
-
-    Unlike the formation launch defaults, this wrapper starts a movable wall
-    and requests positive wall travel so the shared AdaptiveForceManager runs
-    through breakaway and velocity-feedback phases by default.
-  -->
+  <!-- A movable wall and positive travel enable breakaway detection and velocity feedback by default. -->
 
   ###########  UAV / environment  ###########
   <arg name="module_id" default="1"/>

@@ -118,7 +118,7 @@ namespace aerial_robot_control
     whole_external_wrench_pub_ = nh_.advertise<geometry_msgs::WrenchStamped>("whole_wrench", 1);
     internal_wrench_pub_ = nh_.advertise<geometry_msgs::WrenchStamped>("internal_wrench", 1);
     wrench_comp_pid_pub_ = nh_.advertise<aerial_robot_msgs::PoseControlPid>("debug/wrench_comp/pid", 1);
-    // [Step D'] Pairwise observer disagreement diagnostic (leader-only publish).
+    // Leader-only diagnostic for disagreement between module observers.
     inter_disagreement_pub_ = nh_.advertise<std_msgs::Float32MultiArray>("inter_disagreement", 1);
     model_error_estimate_pub_ = nh_.advertise<std_msgs::Float32MultiArray>("unified_control/model_error_estimate", 1);
     desired_ext_wrench_sub_ = nh_.subscribe("desired_external_wrench", 1, &BeetleController::desiredExternalWrenchCallback, this);
@@ -158,7 +158,6 @@ namespace aerial_robot_control
     pid_controllers_.push_back(PID("t_y", wrench_comp_p_gain_, wrench_comp_i_gain_, wrench_comp_d_gain_));
     pid_controllers_.push_back(PID("t_z", wrench_comp_p_gain_, wrench_comp_i_gain_, wrench_comp_d_gain_));
 
-    // Assemble debug publishers (global namespace)
     assemble_pid_pub_ = nh_.advertise<aerial_robot_msgs::PoseControlPid>("/assemble/debug/pose/pid", 10);
     assemble_vectoring_f_pub_ = nh_.advertise<std_msgs::Float32MultiArray>("/assemble/debug/vectoring_force", 1);
     assemble_formation_wrench_pub_ = nh_.advertise<geometry_msgs::WrenchStamped>("/assemble/debug/formation_wrench", 1);
@@ -171,7 +170,6 @@ namespace aerial_robot_control
     module_observer_spatial_sum_status_pub_ =
         nh_.advertise<diagnostic_msgs::KeyValue>(
             "/assemble/formation_observer/module_observer_spatial_sum_status", 1, true);
-    // Initialize assemble_pid_msg_ arrays
     auto initPidField = [](aerial_robot_msgs::Pid& f) {
       f.total.resize(1, 0); f.p_term.resize(1, 0); f.i_term.resize(1, 0); f.d_term.resize(1, 0);
     };
@@ -188,7 +186,6 @@ namespace aerial_robot_control
     pid_reconf_servers_.push_back(boost::make_shared<PidControlDynamicConfig>(wrench_nh));
     pid_reconf_servers_.back()->setCallback(boost::bind(&BeetleController::cfgPidCallback, this, _1, _2, indices));
 
-    // Unified-mode XY/Z dynamic reconfigure servers
     ros::NodeHandle unified_xy_nh(control_nh, "unified_xy");
     unified_xy_reconf_server_ = boost::make_shared<PidControlDynamicConfig>(unified_xy_nh);
     unified_xy_reconf_server_->setCallback(boost::bind(&BeetleController::cfgUnifiedPidCallback, this, _1, _2, std::vector<int>{X, Y}, boost::ref(unified_xy_gains_)));
@@ -203,10 +200,8 @@ namespace aerial_robot_control
 
     prev_comp_update_time_ = -1;
 
-    // Initialize unified controller (unified_control_mode_ is read by rosParamInit)
     unified_controller_ = std::make_shared<BeetleUnifiedController>();
     unified_controller_->initialize(nh_, beetle_robot_model_, beetle_navigator_, estimator_);
-    // Initialize formation-level momentum observer (Phase U2)
     formation_observer_ = std::make_shared<FormationMomentumObserver>();
     formation_observer_->initialize(nh_);
     unified_reference_pub_ = nh_.advertise<beetle::UnifiedControlReference>("unified_control/reference", 1);
@@ -216,7 +211,6 @@ namespace aerial_robot_control
     follower_gimbal_pub_ = nh_.advertise<sensor_msgs::JointState>("gimbals_ctrl", 1);
     unified_heartbeat_pub_ = nh_.advertise<diagnostic_msgs::KeyValue>("unified_control/heartbeat", 1);
 
-    // Service for toggling unified control mode
     ros::NodeHandle srv_nh(nh_, "controller");
     set_unified_mode_srv_ = srv_nh.advertiseService("set_unified_mode",
                                                      &BeetleController::setUnifiedModeCb, this);
@@ -351,19 +345,10 @@ namespace aerial_robot_control
     // Restore PID gains to pid_controllers_ (local state only, not yet sent)
     restoreIndependentGains();
 
-    // ORDER MATTERS: send matrix FIRST, then gains.
-    // spinal's rpyGainCallback() calls thrustGainMapping() which uses the
-    // current torque_allocation_matrix_inv. If we send gains before the matrix,
-    // thrustGainMapping() computes per-motor gains using the stale formation-level
-    // matrix × independent-mode torque gains → wrong values for up to one frame.
-    // By sending the matrix first, torqueAllocationMatrixInvCallback() stores it
-    // AND calls thrustGainMapping() with the old torque_p/d_gain (cascade values).
-    // Then rpyGainCallback() overwrites torque_p/d_gain and calls thrustGainMapping()
-    // again with the now-correct matrix → correct per-motor gains immediately.
+    // Send the matrix before the gains. Spinal maps torque gains to motors using the last matrix it received.
     sendTorqueAllocationMatrixInv();  // single-module alloc matrix (from GimbalrotorController)
     setAttitudeGains();               // independent-mode P/I/D gains
 
-    // Reset target to current state (zero initial error)
     tf::Vector3 cur_pos = estimator_->getPos(Frame::COG, estimate_mode_);
     navigator_->setXyControlMode(aerial_robot_navigation::POS_CONTROL_MODE);
     navigator_->setTargetPosX(cur_pos.x());
@@ -401,7 +386,6 @@ namespace aerial_robot_control
       pid_controllers_.at(Z).setErrI(seeded_z_i);
     }
 
-    // Clear RP/XY I-terms
     pid_controllers_.at(ROLL).setErrI(0);
     pid_controllers_.at(PITCH).setErrI(0);
     pid_controllers_.at(X).setErrI(0);
@@ -410,7 +394,6 @@ namespace aerial_robot_control
     // Reset wrench comp timer to avoid abnormal du on first post-exit frame
     prev_comp_update_time_ = -1;
 
-    // Phase U2: deactivate formation observer on exiting unified mode
     if (formation_observer_) {
       formation_observer_->setActive(false);
       formation_observer_->reset();
@@ -477,12 +460,9 @@ namespace aerial_robot_control
       navigator_->setTargetPosY(cur_pos.y());
       navigator_->setTargetPosZ(cur_pos.z());
     } else {
-      // Ground start: preserve the navigator's existing target_pos_z (set by motorArming
-      // to takeoff_height_). Only reset XY to current position. The takeoff ramp
-      // in BaseNavigator needs target_z = takeoff_height to know where to climb to.
+      // Preserve the armed takeoff altitude for the navigator's climb ramp.
       navigator_->setTargetPosX(cur_pos.x());
       navigator_->setTargetPosY(cur_pos.y());
-      // Do NOT override target_pos_z — keep the takeoff_height set by motorArming().
       ROS_INFO("[UnifiedCtrl] Ground start: preserving target_z=%.3f (takeoff_height), cur_z=%.3f",
                navigator_->getTargetPos().z(), cur_pos.z());
     }
@@ -501,12 +481,7 @@ namespace aerial_robot_control
     pid_controllers_.at(Y).setErrI(0);
 
     if (from_hover) {
-      // ===== Hover → Unified: Z I-term bumpless transfer (de-gravity) =====
-      // Independent mode I-term implicitly carries gravity (≈ G). Unified mode has
-      // explicit gravity FF in target_wrench_acc(2), so subtract gravity from the
-      // I-term to keep the total Z command continuous across the switch.
-      // This is the entire LF↔unified bumpless-transfer mechanism — no seed
-      // bucket, no integral freeze, no Ki boost.
+      // Unified mode adds gravity feedforward explicitly. Subtract it from the hover integral to keep Z thrust continuous.
       double i_output_old = pid_controllers_.at(Z).getITerm();
       tf::Matrix3x3 uav_rot_mig = estimator_->getOrientation(Frame::COG, estimate_mode_);
       tf::Vector3 gravity_w_mig(0, 0, aerial_robot_estimation::G);
@@ -550,17 +525,13 @@ namespace aerial_robot_control
       unified_peer_heartbeat_stamp_.clear();
     }
 
-    // Activate formation observer on entering unified LEADER mode.
-    // Follower does NOT run observer (leader is the observation point).
     if (is_leader && formation_observer_) {
       formation_observer_->reset();
       formation_observer_->setActive(true);
       ROS_INFO("[UnifiedCtrl] Formation observer activated (reset + active)");
     }
 
-    // Start the per-module momentum observer from the unified-mode state.
-    // Its output feeds only the LF-style residual diagnostic by default; the
-    // secondary allocation path remains disabled unless the gain is set > 0.
+    // Reset the module observer before collecting unified-mode residuals.
     prev_est_wrench_timestamp_ = 0;
     integrate_term_ = Eigen::VectorXd::Zero(6);
     est_external_wrench_ = Eigen::VectorXd::Zero(6);
@@ -585,24 +556,12 @@ namespace aerial_robot_control
     bool comp_update_flag = false;
     double comp_update_interval = 1  / comp_term_update_freq_;
     
-    // Note: unified_control_mode_ is now read in update() before routing,
-    // so controlCore() always sees the up-to-date value.
-
-    // ======== Unified Control Mode (symmetric local control) ========
-    // Both LEADER and FOLLOWER run the full 6-DOF outer PID + formation allocation
-    // locally using their own estimator data. This eliminates the network/CPU delay
-    // from leader→follower reference propagation and allows each module to react
-    // to its own state (IMU/odom) without contamination by a stale peer reference.
-    // LEADER additionally broadcasts a debug reference (for monitoring) and runs
-    // the formation-level momentum observer.
+    // Each module solves the formation allocation locally. Followers derive targets from the leader reference.
     if (unified_control_mode_ &&
         (module_state == LEADER || module_state == FOLLOWER) &&
         module_state != SEPARATED) {
       markUnifiedDebugStage("control_core_unified_branch");
       bool is_leader = (module_state == LEADER);
-      // Two independent edges trigger (re)initialization:
-      //   - role_changed: module just became LEADER/FOLLOWER (assembly/reconfig)
-      //   - mode_just_entered: unified mode just turned on this cycle
       bool role_changed = (pre_module_state_ != module_state);
       bool mode_just_entered = !prev_unified_control_mode_;
       if (role_changed || mode_just_entered) {
@@ -618,18 +577,7 @@ namespace aerial_robot_control
       return;
     }
 
-    // ======== Unified → Leader-Follower Transition (T4.4) ========
-    // Runs ONLY when we were previously in unified mode and now exited.
-    // If we never entered unified (prev_unified_control_mode_ == false), there
-    // is nothing to restore — and crucially, we must NOT touch the rosparam,
-    // otherwise a freshly-set service request can be silently overwritten.
-    //
-    // Restored items:
-    //   1. spinal attitude PID gains (via restoreIndependentGains in resetToIndependentHover)
-    //   2. target position → current position (avoid P-term spike)
-    //   3. Z I-term seeded with gravity (avoid altitude drop)
-    //   4. RP/XY I-terms cleared (unified I-term values meaningless for independent mode)
-    //   5. target_pos_candidate_ synced (used by CoG→CoM conversion)
+    // Restore independent hover only on the exit edge so a new mode request survives the next cycle.
     if (prev_unified_control_mode_) {
       ROS_WARN("[UnifiedCtrl] id=%d exiting unified mode → restoring independent hover state",
                beetle_navigator_->getMyID());
@@ -740,7 +688,6 @@ namespace aerial_robot_control
        beetle_navigator_->getControlFlag()&&
        !beetle_navigator_->pseudo_assembly_mode_){
 
-      /* set proper gains for wrench comp */
       int module_num = 0;
       Eigen::VectorXd wrench_comp_term_cog = Eigen::VectorXd::Zero(6);
       {
@@ -764,7 +711,6 @@ namespace aerial_robot_control
       Eigen::VectorXd wrench_comp_term = wrench_comp_term_cog; 
       wrench_comp_term.head(3) = cog_rot * wrench_comp_term.head(3); // regarding world
 
-      /* current version: I term reconfig method */
       /* The legacy LF wrench_comp path subtracts the command-side task share
          upstream. The same task share is injected separately here as LF task
          feedforward; unified mode uses neither path. */
@@ -831,7 +777,6 @@ namespace aerial_robot_control
       wrench_msg.wrench.torque.z = lf_total_acc_term(5);
       external_wrench_compensation_pub_.publish(wrench_msg);
 
-      /* publish wrench comp pid value*/
       wrench_pid_msg_.header.stamp.fromSec(estimator_->getImuLatestTimeStamp());
       wrench_pid_msg_.x.total.at(0) = pid_controllers_.at(FX).result();
       wrench_pid_msg_.x.p_term.at(0) = pid_controllers_.at(FX).getPTerm();
@@ -914,14 +859,7 @@ namespace aerial_robot_control
 
   bool BeetleController::update()
   {
-    // unified_control_mode_ is the single source of truth. It is mutated only by:
-    //   1. setUnifiedModeCb (explicit user/script intent)
-    //   2. T4.3 below (force_landing/halt auto-exit)
-    //   3. FOLLOWER auto-latch (callback + safety net below)
-    // We deliberately do NOT re-read it from rosparam each cycle — doing so
-    // would let any external setParam (config reload / other tools / our own
-    // T4.4 cleanup writing back) silently flip the controller mode mid-flight.
-    // The setParam writes elsewhere are now broadcast-only (for rqt/Python).
+    // The service and flight-state transitions own this flag. Rosparam mirrors it for external tools.
     bool unified_cmd_received_snapshot = false;
     ros::Time unified_cmd_stamp_snapshot;
     {
@@ -930,10 +868,7 @@ namespace aerial_robot_control
       unified_cmd_stamp_snapshot = unified_cmd_stamp_;
     }
 
-    // ======== One-shot takeoff diagnostic ========
-    // On the rising edge into TAKEOFF_STATE, snapshot the unified-mode wiring
-    // so silent mode mismatches (e.g. leader still in legacy while follower in
-    // unified) are immediately visible in the log.
+    // Log the active mode once at takeoff to diagnose mismatched module settings.
     {
       int navi_state = navigator_->getNaviState();
       if (navi_state == aerial_robot_navigation::TAKEOFF_STATE &&
@@ -947,11 +882,7 @@ namespace aerial_robot_control
       prev_navi_state_for_diag_ = navi_state;
     }
 
-    // ======== Auto-latch: FOLLOWER safety net ========
-    // If this module is a FOLLOWER and has recently received unified references
-    // from the LEADER, but unified_control_mode_ is false (e.g. rosparam was
-    // overwritten by config reload, node restart, or race condition), force it on.
-    // This is a secondary check complementing the callback-level auto-latch.
+    // A fresh leader reference can re-enable a follower after a restart.
     if (!unified_control_mode_ && unified_cmd_received_snapshot &&
         beetle_navigator_->getModuleState() == FOLLOWER)
     {
@@ -978,10 +909,7 @@ namespace aerial_robot_control
       }
     }
 
-    // ======== FOLLOWER leader-reference stale guard ========
-    // FOLLOWER still computes allocation locally, but its formation target comes
-    // from the LEADER reference. If that heartbeat disappears in flight, reuse
-    // the existing force-landing path instead of continuing with a stale target.
+    // Force-land a follower if its formation reference expires in flight.
     if (unified_control_mode_ &&
         beetle_navigator_->getModuleState() == FOLLOWER &&
         unified_cmd_received_snapshot &&
@@ -1003,10 +931,7 @@ namespace aerial_robot_control
       }
     }
 
-    // ======== LEADER peer-heartbeat stale guard ========
-    // FOLLOWERs already force-land when the leader reference disappears. The
-    // symmetric guard on the LEADER catches a crashed/stalled FOLLOWER so the
-    // formation does not keep solving unified allocation with a missing peer.
+    // The leader also monitors follower heartbeats to detect a missing formation member.
     if (unified_control_mode_ &&
         unified_peer_stall_guard_ &&
         beetle_navigator_->getModuleState() == LEADER &&
@@ -1045,12 +970,7 @@ namespace aerial_robot_control
       }
     }
 
-    // ======== T4.3: Auto-exit unified mode on force landing / halt ========
-    // When LEADER detects force_landing or halt (STOP_STATE) while in unified mode,
-    // immediately clear unified_control_mode_ so BOTH LEADER and all FOLLOWERs
-    // fall through to the T4.4 exit path in controlCore(). This prevents the
-    // dangerous scenario where LEADER stops publishing commands while FOLLOWERs
-    // are still in hold-last phase with non-zero thrust on the ground.
+    // Leave unified mode on force landing or halt so modules release the last thrust command.
     if (unified_control_mode_ && prev_unified_control_mode_) {
       int navi_state = navigator_->getNaviState();
       bool force_landing = navigator_->getForceLandingFlag();
@@ -1065,7 +985,6 @@ namespace aerial_robot_control
           unified_cmd_received_ = false;
           unified_cmd_stamp_ = ros::Time(0);
         }
-        // Write to rosparam so FOLLOWERs also pick up the change on next cycle
         ros::NodeHandle control_nh(nh_, "controller");
         control_nh.setParam("unified_control_mode", false);
       }
@@ -1338,8 +1257,7 @@ namespace aerial_robot_control
     }
     msg.yaw_pid_raw = yaw_pid_raw;
 
-    // Phase B: broadcast leader's navigator setpoints. Followers reconstruct
-    // their per-module reference from these via rigid-formation kinematics.
+    // Broadcast the leader setpoints for follower rigid-body reference tracking.
     // Keep PID target attitude and physical baselink attitude separate: unified
     // roll/pitch tilt lives in final_target_baselink_rpy, not target_rpy_.
     {
@@ -1518,7 +1436,7 @@ namespace aerial_robot_control
     }
     const double yaw_pid_raw = msg.yaw_pid_raw;
 
-    // Phase B: cache leader's navigator setpoints for follower target derivation.
+    // Cache the leader setpoints together for the follower control loop.
     tf::Vector3 leader_target_pos(msg.leader_target_pos.x,
                                   msg.leader_target_pos.y,
                                   msg.leader_target_pos.z);
@@ -1997,10 +1915,7 @@ namespace aerial_robot_control
     wrench_msg.wrench.torque.z = my_inter_wrench(5);
     internal_wrench_pub_.publish(wrench_msg);
 
-    /* 2b. [Step D'] Leader-only diagnostic: pairwise disagreement of
-     *     per-module inter wrenches. PURE OBSERVATION — does not affect
-     *     control. Useful to detect divergent observer states between
-     *     modules (model error, drift, comm dropout). */
+    // The leader reports pairwise observer disagreement for diagnostics.
     bool is_diag_leader = (my_id == leader_id);
     double max_f = 0.0, max_t = 0.0;
     double rms_f = 0.0, rms_t = 0.0;
@@ -2176,7 +2091,6 @@ namespace aerial_robot_control
     getParam<double>(u_pitch_nh, "limit_i", unified_pitch_gains_.limit_i, 10.0);
     getParam<double>(u_pitch_nh, "limit_d", unified_pitch_gains_.limit_d, 20.0);
 
-    // Load unified-mode PID gains for XY and Z (used when formation is assembled)
     ros::NodeHandle u_xy_nh(control_nh, "unified_xy");
     getParam<double>(u_xy_nh, "p_gain", unified_xy_gains_.p, 2.0);
     getParam<double>(u_xy_nh, "i_gain", unified_xy_gains_.i, 0.2);
@@ -2295,11 +2209,7 @@ namespace aerial_robot_control
     tagged_wrench.wrench = wrench_msg;
     tagged_external_wrench_pub_.publish(tagged_wrench);
 
-    // Synchronous self-update: write our own observer result directly into
-    // est_wrench_list_ so calcInteractionWrench() never reads a stale (or
-    // zero) entry for this module within the same control tick. The cross-
-    // module entries still arrive via estExternalWrenchCallback. Frame is
-    // CoG (matches what the publish carries and what callbacks store).
+    // Store our CoG-frame estimate before computing this tick's interaction wrench. Peer entries arrive by callback.
     {
       std::lock_guard<std::mutex> lock(unified_wrench_state_mutex_);
       est_wrench_list_[my_id] = est_external_wrench_cog;
@@ -2513,16 +2423,7 @@ namespace aerial_robot_control
 
   void BeetleController::desiredExternalWrenchCallback(const geometry_msgs::WrenchStamped & msg)
   {
-    // Legacy topic alias for formation-level desired wrench.
-    //
-    // Storage semantic:
-    //   formation_desired_wrench_ = FULL formation-level wrench on EVERY module.
-    //   Unified mode consumes it only in computeUnifiedAllocation(); it is not
-    //   injected as PID persistent FF.
-    //
-    // Legacy LF per-module command shares (est_wrench_task_list_) are published
-    // by BeetleInterface on /<robot>{i}/est_wrench_task and arrive through
-    // estWrenchTaskCallback. Unified mode does not consume them.
+    // Each module stores the full formation command. LF task shares arrive separately via estWrenchTaskCallback.
 
     Eigen::VectorXd desired = Eigen::VectorXd::Zero(6);
     desired(0) = msg.wrench.force.x;
@@ -2532,7 +2433,6 @@ namespace aerial_robot_control
     desired(4) = msg.wrench.torque.y;
     desired(5) = msg.wrench.torque.z;
 
-    // Every module stores the FULL desired wrench (semantic unified across modules).
     {
       std::lock_guard<std::mutex> lock(unified_wrench_state_mutex_);
       formation_desired_wrench_ = desired;
@@ -2549,8 +2449,6 @@ namespace aerial_robot_control
     int leader_id = beetle_navigator_->getLeaderID();
     ros::Time stamp = msg.header.stamp;
 
-    // Rebroadcast FULL desired wrench to all followers so every module stores
-    // the same formation_desired_wrench_ (FULL semantic).
     for(const auto & item : assembly_flag) {
       if(!item.second) continue;
       if(item.first == leader_id) continue;  // skip LEADER to avoid cascade
@@ -2870,7 +2768,6 @@ namespace aerial_robot_control
     // 1. PID debug: formation-level pose control PID
     assemble_pid_msg_.header.stamp = ros::Time::now();
 
-    // X
     assemble_pid_msg_.x.total.at(0) = pid_controllers_.at(X).result();
     assemble_pid_msg_.x.p_term.at(0) = pid_controllers_.at(X).getPTerm();
     assemble_pid_msg_.x.i_term.at(0) = pid_controllers_.at(X).getITerm();
@@ -2880,7 +2777,6 @@ namespace aerial_robot_control
     assemble_pid_msg_.x.target_d = target_vel_.x();
     assemble_pid_msg_.x.err_d = target_vel_.x() - formation_vel.x();
 
-    // Y
     assemble_pid_msg_.y.total.at(0) = pid_controllers_.at(Y).result();
     assemble_pid_msg_.y.p_term.at(0) = pid_controllers_.at(Y).getPTerm();
     assemble_pid_msg_.y.i_term.at(0) = pid_controllers_.at(Y).getITerm();
@@ -2890,7 +2786,6 @@ namespace aerial_robot_control
     assemble_pid_msg_.y.target_d = target_vel_.y();
     assemble_pid_msg_.y.err_d = target_vel_.y() - formation_vel.y();
 
-    // Z
     assemble_pid_msg_.z.total.at(0) = pid_controllers_.at(Z).result();
     assemble_pid_msg_.z.p_term.at(0) = pid_controllers_.at(Z).getPTerm();
     assemble_pid_msg_.z.i_term.at(0) = pid_controllers_.at(Z).getITerm();
@@ -2900,7 +2795,6 @@ namespace aerial_robot_control
     assemble_pid_msg_.z.target_d = target_vel_.z();
     assemble_pid_msg_.z.err_d = target_vel_.z() - formation_vel.z();
 
-    // Roll
     assemble_pid_msg_.roll.total.at(0) = pid_controllers_.at(ROLL).result();
     assemble_pid_msg_.roll.p_term.at(0) = pid_controllers_.at(ROLL).getPTerm();
     assemble_pid_msg_.roll.i_term.at(0) = pid_controllers_.at(ROLL).getITerm();
@@ -2910,7 +2804,6 @@ namespace aerial_robot_control
     assemble_pid_msg_.roll.target_d = target_omega_.x();
     assemble_pid_msg_.roll.err_d = target_omega_.x() - omega_.x();
 
-    // Pitch
     assemble_pid_msg_.pitch.total.at(0) = pid_controllers_.at(PITCH).result();
     assemble_pid_msg_.pitch.p_term.at(0) = pid_controllers_.at(PITCH).getPTerm();
     assemble_pid_msg_.pitch.i_term.at(0) = pid_controllers_.at(PITCH).getITerm();
@@ -2920,7 +2813,6 @@ namespace aerial_robot_control
     assemble_pid_msg_.pitch.target_d = target_omega_.y();
     assemble_pid_msg_.pitch.err_d = target_omega_.y() - omega_.y();
 
-    // Yaw
     assemble_pid_msg_.yaw.total.at(0) = pid_controllers_.at(YAW).result();
     assemble_pid_msg_.yaw.p_term.at(0) = pid_controllers_.at(YAW).getPTerm();
     assemble_pid_msg_.yaw.i_term.at(0) = pid_controllers_.at(YAW).getITerm();
@@ -3049,12 +2941,6 @@ namespace aerial_robot_control
     }
   }
 
-  // =====================================================================
-  // runUnifiedControlCommon: symmetric unified-mode control body.
-  // Executed on BOTH leader and follower. Each module uses its own
-  // estimator / navigator / TF state. The leader additionally broadcasts
-  // a debug reference and feeds the formation-level momentum observer.
-  // =====================================================================
   void BeetleController::runUnifiedControlCommon(bool is_leader)
   {
     int my_id = beetle_navigator_->getMyID();
@@ -3099,7 +2985,6 @@ namespace aerial_robot_control
         !unified_cmd_stamp_snapshot.isZero() &&
         (unified_reference_timeout_ <= 0.0 ||
          reference_snapshot_now - unified_cmd_stamp_snapshot.toSec() <= unified_reference_timeout_);
-    // --- Gather local state ---
     markUnifiedDebugStage("run_common_state_enter");
     pos_ = estimator_->getPos(Frame::COG, estimate_mode_);
     vel_ = estimator_->getVel(Frame::COG, estimate_mode_);
@@ -3132,16 +3017,10 @@ namespace aerial_robot_control
     target_ang_acc_ = target_snapshot.ang_acc;
     markUnifiedDebugStage("run_common_state_ready");
 
-    // --- Formation geometry: each module computes locally ---
     markUnifiedDebugStage("formation_geometry_enter");
     unified_controller_->updateFormationGeometry();
     markUnifiedDebugStage("formation_geometry_ready");
-    // Detect geometry changes (e.g., peer ModuleModel late-arrival flipping the
-    // formation from leader-only fallback to true heterogeneous mass-weighted).
-    // The leader's cascade_alloc_sent_ is re-armed internally by
-    // updateFormationGeometry; the follower's local one-shot lives here and
-    // needs to be re-armed too so the spinal does not keep a stale
-    // torque_alloc_inv built from the transient (pre-convergence) geometry.
+    // A revised formation geometry invalidates the torque allocation matrix already sent to the follower's Spinal.
     uint64_t cur_formation_rev = unified_controller_->getFormationRevision();
     if (cur_formation_rev != prev_formation_revision_) {
       if (!is_leader) local_unified_cascade_setup_sent_ = false;
@@ -3163,9 +3042,7 @@ namespace aerial_robot_control
         cog_offset_self -= module_offset_from_leader;
         markUnifiedDebugStage("follower_tf_lookup_ok");
       } else {
-        // Soft fallback: keep leader-frame offset. One-frame positional bias is
-        // vastly safer than a full thrust drop-out from early-return. The next
-        // frame will retry.
+        // Keep the leader offset for this cycle and retry TF on the next cycle to maintain thrust.
         markUnifiedDebugStage("follower_tf_lookup_failed");
         ROS_WARN_THROTTLE(
             1.0,
@@ -3176,20 +3053,12 @@ namespace aerial_robot_control
     }
     markUnifiedDebugStage("formation_offset_ready");
 
-    // ---- Phase B follower override --------------------------------------
-    // In unified mode the follower must derive its module reference from the
-    // leader's broadcast so all modules close the same formation target, even
-    // if a local navigator command is late, absent, or expressed in a different
-    // intermediate frame.
-    //
+    // Derive the follower reference from the leader setpoint and rigid-body kinematics:
     //   delta_body = (leader_baselink → formation_CoG) − (follower_baselink → formation_CoG)
-    //              = follower_baselink → leader_baselink   [shared body frame]
+    //              = leader_baselink → follower_baselink   [shared body axes]
     //   p_follower = p_leader + R_baselink_target * delta_body
     //   v_follower = v_leader + ω × (R_baselink_target * delta_body)
     //   a_follower = a_leader + α × Δworld + ω × (ω × Δworld)
-    // For the leader itself this branch is skipped (its own navigator already
-    // holds the correct setpoint). If no leader message has arrived yet, we
-    // fall back to the navigator value (bounded transient at first frame).
     if (!is_leader && unified_reference_snapshot_fresh) {
       markUnifiedDebugStage("follower_reference_enter");
       const tf::Vector3& lt_pos     = leader_target_pos_snapshot;
@@ -3471,13 +3340,7 @@ namespace aerial_robot_control
         Eigen::VectorXd feedback_est_wrench =
             est_external_wrench - unified_external_wrench_feedback_bias_;
         if (explicit_task_wrench_active) {
-          // The observer estimates the REACTION wrench (environment on robot),
-          // which for a perfectly realized task equals -formation_wrench_cmd
-          // (the wrench the robot applies). The task-expected component is
-          // therefore removed by ADDING the command. Subtracting it instead
-          // produced res ~ -(reaction + command) ~ -1.8*ff and a positive
-          // push-harder feedback of ~ +0.36*ff (2026-07-03 bag, t=66.4:
-          // est_x=-33.0, cmd_x=+39.2, res_x=-70.2 -> fb_x=+14N).
+          // The observer measures the environment's reaction on the robot. Add the commanded wrench to cancel the expected reaction.
           feedback_est_wrench += formation_wrench_cmd_cog;
         }
         observer_feedback_wrench_cmd =
@@ -3561,10 +3424,7 @@ namespace aerial_robot_control
       err_v_z = 0;
       target_acc_.setZ(0);
     }
-    // [Fix C] sec(tilt) compensation: with non-zero baselink tilt the world-frame
-    // vertical lift component drops by cos(roll)*cos(pitch). Scale the Z position
-    // error so the outer PID commands enough total thrust to recover the world-Z
-    // setpoint. A floor of 0.5 prevents divergence near 60 deg tilt.
+    // Compensate for reduced vertical lift under tilt. Bound the correction to twice the Z error.
     {
       const double tilt_cos = std::max(std::cos(rpy_.x()) * std::cos(rpy_.y()), 0.5);
       err_z /= tilt_cos;
@@ -3577,7 +3437,6 @@ namespace aerial_robot_control
     }
     markUnifiedDebugStage("position_pid_exit");
 
-    // --- Attitude PID (Roll/Pitch/Yaw) ---
     markUnifiedDebugStage("attitude_pid_enter");
     if (!start_rp_integration_) {
       if (pos_.z() - navigator_->getInitHeight() > start_rp_integration_height_) {
@@ -3605,12 +3464,7 @@ namespace aerial_robot_control
         formation_rp_error_ready ? formation_rp_error.y()
                                  : target_rpy_.y() - rpy_.y();
 
-    // v5: Restored outer R/P PID. Mirrors beetle independent-mode
-    // (gimbal_calc_in_fc=true && i_term_rp_calc_in_pc=true): PC runs full
-    // P+I+D update each frame, but only the I-term is fed into
-    // target_wrench_acc(3,4); spinal owns the high-bandwidth P+D inner loop.
-    // The PC P-/D-term states are still maintained for clean exit to
-    // independent hover (no discontinuity).
+    // Only the PC roll/pitch integral enters allocation. Spinal applies P+D. Keep PC PID state current for mode exit.
     pid_controllers_.at(ROLL).update(roll_err_for_pid, du_rp,
                                      target_omega_.x() - omega_.x(), target_ang_acc_.x());
     pid_controllers_.at(PITCH).update(pitch_err_for_pid, du_rp,
@@ -3638,7 +3492,6 @@ namespace aerial_robot_control
       unified_reference_warmup_count_++;
     }
 
-    // --- Build 6-DOF target wrench in acceleration space ---
     markUnifiedDebugStage("target_wrench_build_enter");
     tf::Matrix3x3 uav_rot = estimator_->getOrientation(Frame::COG, estimate_mode_);
     tf::Vector3 target_acc_w(pid_controllers_.at(X).result(),
@@ -3685,7 +3538,6 @@ namespace aerial_robot_control
     setTargetWrenchAccCog(target_wrench_acc);
     markUnifiedDebugStage("target_wrench_build_exit");
 
-    // --- Run unified 6-DOF allocation ---
     markUnifiedDebugStage("allocation_prepare_enter");
     unified_controller_->clearFormationModelOverride();
     unified_controller_->setCommandTargetRPY(target_rpy_);
@@ -3824,6 +3676,5 @@ namespace aerial_robot_control
 
 } //namespace aerial_robot_controller
 
-/* plugin registration */
 #include <pluginlib/class_list_macros.h>
 PLUGINLIB_EXPORT_CLASS(aerial_robot_control::BeetleController, aerial_robot_control::ControlBase);

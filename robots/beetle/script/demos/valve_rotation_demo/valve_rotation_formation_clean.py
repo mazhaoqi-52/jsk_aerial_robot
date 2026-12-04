@@ -282,7 +282,6 @@ class FormationAdapter:
 
         self.assembly_yaw = yaw_sum / self.number_of_modules
 
-        # Calculate average pitch
         self.assembly_pitch = sum(self.uav_pitches.get(mid, 0.0) for mid in self.module_ids) / self.number_of_modules
 
         if not self.position_received.is_set():
@@ -337,7 +336,6 @@ class FormationAdapter:
         if target_yaw is None:
             target_yaw = self.assembly_yaw if self.assembly_yaw is not None else 0.0
 
-        # Use pitch only when compensation is enabled
         current_pitch = self.assembly_pitch if self.pitch_compensation_enabled else 0.0
 
         assembly_to_leader = self.tf_calculator.calculate_assembly_to_leader_transform()
@@ -575,7 +573,6 @@ class FormationSingleUAVStateBase(smach.State):
                 rospy.logwarn(f"Position diverged to {pos_error*1000:.0f}mm, aborting convergence")
                 return False
 
-            # If yaw_only mode, only check yaw convergence
             converged = (yaw_ok) if yaw_only else (position_ok and yaw_ok)
 
             if converged:
@@ -589,7 +586,6 @@ class FormationSingleUAVStateBase(smach.State):
             else:
                 consecutive_good_readings = 0
 
-                # Apply max_yaw_step limitation like Formation version
                 command_yaw = target_yaw
                 if max_yaw_step is not None and max_yaw_step > 0.0:
                     yaw_delta = FormationUtils.normalize_angle(target_yaw - current_yaw)
@@ -1020,7 +1016,6 @@ class FormationSingleUAVStateBase(smach.State):
 
         rospy.loginfo(f"[Z Descent] Trajectory T={duration:.1f}s, target_Z={target_z:.3f}m")
 
-        # Contact detection state
         small_motion_thresh = 0.008  # 8mm
         consecutive_small = 0
         required_small = 2
@@ -1139,7 +1134,6 @@ class FormationSingleUAVStateBase(smach.State):
             cmd_z = traj_z.evaluate_at_time(traj_time) if not paused else pause_z
             cmd_pos = [target_x, target_y, cmd_z]
 
-            # Velocity: zero when paused, polynomial otherwise
             vel_z = 0.0
             if not paused:
                 nt = traj_time / duration
@@ -1160,7 +1154,6 @@ class FormationSingleUAVStateBase(smach.State):
                               f"aborting{debug_suffix()}")
                 return False, actual_pos
 
-            # Adaptive XY pause threshold (linearly narrows with descent progress)
             progress = 0.0
             if total_descent > 0:
                 progress = max(0.0, min((start_z - actual_z) / total_descent, 1.0))
@@ -1231,7 +1224,6 @@ class FormationSingleUAVStateBase(smach.State):
 
             rate.sleep()
 
-        # Determine achieved position
         achieved = contact_pos or self.get_end_effector_position()
         if achieved is None:
             rospy.logerr("[Z Descent] No measured pose available at completion")
@@ -1266,7 +1258,6 @@ class FormationSingleUAVStateBase(smach.State):
         while rospy.get_time() - start_time < duration and not rospy.is_shutdown():
             self.send_assembly_command_from_end_effector(target_pos, target_yaw)
 
-            # Log progress every second
             elapsed = rospy.get_time() - start_time
             if int(elapsed) != int(elapsed - 0.1):
                 current_pos = self.get_end_effector_position()
@@ -1383,10 +1374,8 @@ class FormationSingleUAVStateBase(smach.State):
 
             rate.sleep()
 
-        # Send final target
         self.send_assembly_command_from_end_effector(target_pos, target_yaw)
 
-        # Brief final convergence
         rospy.loginfo("Streaming complete, final convergence")
         return self.active_position_convergence(
             target_pos, target_yaw,
@@ -1405,10 +1394,8 @@ class FormationInitializeStartPositionState(FormationSingleUAVStateBase):
     def execute(self, userdata):
         rospy.loginfo("=== Formation Initialize Start Position State ===")
 
-        # Wait for position data
         rospy.sleep(2.0)
 
-        # Get formation positions
         assembly_pos = self.get_assembly_position()
         assembly_yaw = self.get_assembly_yaw()
 
@@ -1431,7 +1418,6 @@ class FormationInitializeStartPositionState(FormationSingleUAVStateBase):
             rospy.logerr("Valve position not available")
             return 'failed'
 
-        # Store positions in userdata
         userdata.start_position = assembly_pos
         userdata.start_ee_position = self.get_end_effector_position()
         userdata.start_yaw = assembly_yaw
@@ -1470,11 +1456,9 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
             self.pos_threshold * 1000.0,
             "real hardware" if self.real_hardware_mode else "simulation")
 
-        # Final positioning accuracy
         self.final_pos_threshold = 0.015  # 15mm final accuracy (slightly relaxed from single's 10mm)
         self.final_yaw_threshold = 0.0175 # 1 deg final yaw accuracy (same as single)
 
-        # Active convergence parameters
         self.min_consecutive_readings = 5  # 5 consecutive good readings (same as single)
 
         # Formation-specific safety margins (more conservative than single)
@@ -1537,7 +1521,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
 
         current_yaw = self.get_end_effector_yaw() or 0.0
 
-        # OPTIMIZER STRATEGY: Same-side insertion
         strategy = self.optimizer.calculate_same_side_insertion_strategy(
             valve_pos=valve_pos,
             valve_yaw=valve_yaw,
@@ -1592,7 +1575,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
 
         rospy.loginfo("[Phase 1] Skipped: Focusing on XY positioning only")
 
-        # PHASE 2: XY MOVEMENT TO OPTIMIZER TARGET
         phase1_ee_pos = self.get_end_effector_position()
         if phase1_ee_pos is None:
             rospy.logerr("Cannot get end-effector position before Phase 2")
@@ -1614,7 +1596,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
         else:
             rospy.loginfo("Phase 2 completed: Reached optimizer XY position")
 
-        # PHASE 3: PRECISION XY & YAW (spoke alignment)
         phase2_ee_pos = self.get_end_effector_position()
         phase2_yaw = self.get_end_effector_yaw()
         if phase2_ee_pos is None or phase2_yaw is None:
@@ -1647,7 +1628,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
             return 'failed'
         rospy.loginfo("Phase 3B complete: proceeding to Z descent")
 
-        # PHASE 4: Z DESCENT TO OPTIMIZER HEIGHT
         final_target_pos = (safe_ee_pos[0], safe_ee_pos[1], safe_ee_pos[2])
 
         final_yaw = optimal_spoke_yaw
@@ -1669,7 +1649,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
         userdata.phase4_contact_yaw = (
             phase4_yaw if phase4_yaw is not None else final_yaw)
 
-        # Debug: Log Phase4 completion state (use logdebug to reduce verbosity)
         if rospy.get_param("~debug_verbose", False):
             current_ee_pos = self.get_end_effector_position()
             current_assembly_pos = self.get_assembly_position()
@@ -1785,7 +1764,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
         Returns:
             float: Spoke alignment yaw angle in radians
         """
-        # Calculate spoke angle (which beam was selected) - same as single UAV
         valve_x, valve_y = valve_pos[0], valve_pos[1]
         spoke_angle = math.atan2(
             current_ee_pos[1] - valve_y,
@@ -1814,7 +1792,6 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
         locked_z = target_ee_pos[2] if target_ee_pos[2] else current_state[2]
         xy_target = (target_ee_pos[0], target_ee_pos[1], locked_z)
 
-        # Multiple attempts with verification
         for attempt in range(1, 4):
             rospy.loginfo(f"[Phase3A] Attempt {attempt}/3")
             success = self._execute_xy_positioning(
@@ -2124,9 +2101,7 @@ class FormationMoveToValveState(FormationSingleUAVStateBase):
         if (measured_contact_yaw is None or
                 not math.isfinite(float(measured_contact_yaw))):
             measured_contact_yaw = locked_yaw
-        # Hold the pose that was actually achieved.  This keeps the existing
-        # one-second stabilization period without commanding any post-insertion
-        # XY/yaw correction.
+        # Hold the measured insertion pose to avoid a lateral correction while engaged.
         self.active_stabilization_wait(
             measured_contact_position,
             measured_contact_yaw,
@@ -2306,9 +2281,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
         rotation_result = self._streaming_circular_rotation(userdata, valve_pos, ee_radius, ee_start_angle)
         return rotation_result
 
-    # ------------------------------------------------------------------
-    # helpers shared by contact & rotation
-    # ------------------------------------------------------------------
     def _circular_ee_target(self, valve_center, radius, angle, z):
         """Compute EE target position and yaw from circular parameters."""
         x = valve_center[0] + radius * math.cos(angle)
@@ -2530,7 +2502,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
             "Stable contact pose held for %.1fs without wrench", duration)
         return not rospy.is_shutdown()
 
-    # ------------------------------------------------------------------
     def _streaming_circular_contact(self, valve_center, radius, start_angle,
                                     start_yaw):
         """Search from the measured EE pose for stall without task wrench."""
@@ -2732,12 +2703,9 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
             rate.sleep()
         return False
 
-    # ------------------------------------------------------------------
     def _streaming_circular_rotation(self, userdata, valve_center, radius, start_angle):
         """Stream circular rotation trajectory at 25Hz with adaptive wrench feedforward."""
-        # Valve progress is re-zeroed after contact confirmation.  Keeping the
-        # contact-search phase out of the rotation phase avoids a backwards
-        # target jump when phase lead limiting first becomes active.
+        # Zero rotation progress at confirmed contact so the phase lead limit starts continuously.
         rotation_start_angle = getattr(self, '_contact_end_angle', start_angle)
         angle = rotation_start_angle
         nominal_progress = 0.0
@@ -2752,7 +2720,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
                 if self._contact_hold_position is not None
                 else valve_center[2])
 
-        # Read feedforward parameters from launch config.
         ff_enabled = rospy.get_param("controller/valve_rotation_feedforward/enabled", False)
         ff_force_z = rospy.get_param("controller/valve_rotation_feedforward/force_z", 0.0)
         force_ramp_time = max(
@@ -2853,7 +2820,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
             dt = max(0.0, min(now - last_t, 0.1))
             last_t = now
 
-            # Monitor valve rotation
             cur_time = rospy.get_time()
             cur_valve_yaw = FormationUtils.get_valve_yaw_safe(self.beetle, start_valve_yaw)
             valve_rot, valve_omega, valve_updated, last_valve_yaw, last_valve_check_time = \
@@ -2886,7 +2852,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
             max_rotation_detected = max(
                 max_rotation_detected, live_valve_progress)
 
-            # Check completion
             if valve_rot >= self.target_rotation:
                 rospy.loginfo(f"Valve rotation completed: {math.degrees(valve_rot):.1f} deg "
                               f"(target: {math.degrees(self.target_rotation):.1f} deg) in {t:.1f}s")
@@ -2904,7 +2869,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
                 userdata.contact_final_torque = [0.0, 0.0, torque_z]
                 return 'succeeded'
 
-            # Timeout
             if t > self.max_rotation_time:
                 rospy.logwarn(
                     f"Rotation timeout after {t:.1f}s, current: {math.degrees(live_valve_progress):.1f} deg, "
@@ -3170,7 +3134,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
                     not yaw_rate_above_guard):
                 reported_torque_phase = "wrench_ramp_hold"
 
-            # Log every 5s
             rospy.loginfo_throttle(5.0,
                 f"Rotation: {math.degrees(live_valve_progress):.1f} deg/{math.degrees(self.target_rotation):.1f} deg, "
                 f"valve_omega={math.degrees(last_valve_omega):.2f} deg/s, "
@@ -3182,7 +3145,6 @@ class FormationRotateValveState(FormationSingleUAVStateBase):
 
             rate.sleep()
 
-        # Failed
         self._hold_measured_pose(
             self._contact_hold_position, self._contact_hold_yaw)
         self.beetle.clearExternalWrench(duration=1.0, rate_hz=25.0)
@@ -3235,7 +3197,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
         reverse_angular_vel = -0.05  # negative = reverse direction
         reverse_duration = abs(reverse_angle_total / reverse_angular_vel)
 
-        # Current angle on the circle
         angle = math.atan2(current_pos[1] - generator_center[1],
                            current_pos[0] - generator_center[0])
         ee_z = current_pos[2]
@@ -3261,7 +3222,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
 
         rospy.loginfo("Reverse motion completed")
 
-        # Phase 2: Ascend to start height
         rospy.sleep(1.0)
         current_pos = self.get_end_effector_position()
         current_yaw = self.get_end_effector_yaw()
@@ -3269,7 +3229,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
         # Phase 2: Ascend to start height
         rospy.loginfo("[Phase 2] Ascending to start height")
 
-        # Determine target Z height
         if start_ee_pos is not None:
             target_z = start_ee_pos[2] + 0.1  # 10cm above start EE height
         else:
@@ -3281,7 +3240,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
         rospy.loginfo(f"[Phase 2] Ascent with XY locked at ({current_pos[0]:.3f}, {current_pos[1]:.3f})")
 
         # Use direct convergence with very slow speed and locked XY position
-        # Simpler and more reliable than polynomial trajectory for pure vertical motion
         rospy.loginfo("[Phase 2] Using slow vertical convergence (XY locked)")
         success = self.active_position_convergence(
             ascent_target,
@@ -3300,7 +3258,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
         current_pos = self.get_end_effector_position()
         current_yaw = self.get_end_effector_yaw()
 
-        # Phase 3: Return to start XY position
         rospy.loginfo("[Phase 3] Returning to start XY position")
 
         if start_ee_pos is not None:
@@ -3308,7 +3265,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
             rospy.loginfo(f"[Phase 3A] Adjusting yaw to {math.degrees(start_yaw):.1f} deg before XY movement")
             yaw_adjust_target = (current_pos[0], current_pos[1], current_pos[2])
 
-            # Yaw-only convergence: ignore position error, only check yaw
             yaw_success = self.active_position_convergence(
                 yaw_adjust_target,
                 target_yaw=start_yaw,
@@ -3327,7 +3283,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
 
             rospy.sleep(1.0)
 
-            # Update current position after yaw adjustment
             current_pos = self.get_end_effector_position()
             current_yaw = self.get_end_effector_yaw()
 
@@ -3336,7 +3291,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
             return_target = (start_ee_pos[0], start_ee_pos[1], start_ee_pos[2])
             rospy.loginfo(f"Target: ({return_target[0]:.3f}, {return_target[1]:.3f}, {return_target[2]:.3f})")
 
-            # Calculate XY distance for trajectory selection
             xy_distance = math.sqrt(
                 (return_target[0] - current_pos[0])**2 +
                 (return_target[1] - current_pos[1])**2
@@ -3367,7 +3321,6 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
                         max_angular_vel=0.035
                     )
             else:
-                # Short distance: direct convergence
                 rospy.loginfo("[Phase 3B] Short distance, using direct convergence")
                 success = self.active_position_convergence(
                     return_target,
@@ -3391,11 +3344,9 @@ class FormationDisengageFromValveState(FormationSingleUAVStateBase):
         return 'succeeded'
 
 
-# Main execution function
 def main():
     rospy.init_node('formation_valve_rotation')
 
-    # Get target rotation angle (degrees)
     rotation_angle_deg_param = rospy.get_param("~rotation_angle_deg", 360.0)
     try:
         rotation_angle_deg = float(rotation_angle_deg_param)
@@ -3410,7 +3361,6 @@ def main():
 
     target_rotation = math.radians(abs(rotation_angle_deg))
 
-    # Get rotation direction from parameter
     direction_param = rospy.get_param("~valve_rotation_direction", "cw")
     direction_normalized = direction_param.strip().lower()
     if direction_normalized in ["clockwise", "cw", "右转", "顺时针"]:
@@ -3428,24 +3378,20 @@ def main():
     rospy.loginfo(f"Formation valve target rotation: {math.degrees(target_rotation):.1f} deg ({target_rotation:.3f} rad)")
 
     try:
-        # Create Formation SMACH state machine
         sm = smach.StateMachine(outcomes=['success', 'failure'])
 
         with sm:
-            # Step 1: Initialize positions and valve data
             # (Assembly and mode switching done manually before launching this script)
             smach.StateMachine.add('FORMATION_INITIALIZE',
                                    FormationInitializeStartPositionState(),
                                    transitions={'succeeded': 'FORMATION_MOVE_TO_VALVE',
                                                'failed': 'failure'})
 
-            # Step 3: Move formation to valve approach position
             smach.StateMachine.add('FORMATION_MOVE_TO_VALVE',
                                    FormationMoveToValveState(),
                                    transitions={'succeeded': 'FORMATION_ROTATE_VALVE',
                                                'failed': 'failure'})
 
-            # Step 4: Contact and rotate the valve (unified state)
             smach.StateMachine.add('FORMATION_ROTATE_VALVE',
                                    FormationRotateValveState(rotation_direction=rotation_direction,
                                                              target_rotation=target_rotation),
@@ -3453,13 +3399,11 @@ def main():
                                                'failed': 'failure',
                                                'emergency': 'failure'})
 
-            # Step 6: Disengage from valve and return to start
             smach.StateMachine.add('FORMATION_DISENGAGE',
                                    FormationDisengageFromValveState(),
                                    transitions={'succeeded': 'success',
                                                'failed': 'failure'})
 
-        # Execute state machine
         rospy.loginfo("Starting Formation valve rotation state machine...")
         outcome = sm.execute()
         rospy.loginfo(f"Formation valve rotation completed with outcome: {outcome}")

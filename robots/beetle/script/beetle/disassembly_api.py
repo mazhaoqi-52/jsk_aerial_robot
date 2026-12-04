@@ -15,8 +15,6 @@ from beetle.gazebo_link_attacher import GazeboLinkAttacher
 from beetle.gazebo_link_detacher import GazeboLinkDetacher
 from gazebo_ros_link_attacher.srv import Attach, AttachRequest, AttachResponse
 
-#### state classes ####
-
 """""""""""""""""""""""""""
 Switch -> Separate -> Stop
 """""""""""""""""""""""""""
@@ -69,7 +67,6 @@ class SwitchState(smach.State):
         else:
             self.docking_pub = rospy.Publisher('/' + self.robot_name  + '/docking_cmd', Bool, queue_size = 1)
 
-        # subscriber
         self.emergency_stop_sub = rospy.Subscriber("/emergency_assembly_interuption",Empty,self.emergencyCb)
 
         #messeges
@@ -132,15 +129,12 @@ class SeparateState(smach.State):
         self.neighboring = neighboring
         self.target_dist_from_neighboring = target_dist_from_neighboring
 
-        # tf listener and broadcaster
         self.listener = tf.TransformListener()
         self.br = tf.TransformBroadcaster()
 
-        # publisher
         self.nav_pub = rospy.Publisher('/' + self.robot_name+"/uav/nav", FlightNav, queue_size=10)
         self.nav_pub_neighboring = rospy.Publisher('/' + self.neighboring+"/uav/nav", FlightNav, queue_size=10)
 
-        # subscriber
         self.emergency_stop_sub = rospy.Subscriber("/emergency_assembly_interuption",Empty,self.emergencyCb)
 
         #messages

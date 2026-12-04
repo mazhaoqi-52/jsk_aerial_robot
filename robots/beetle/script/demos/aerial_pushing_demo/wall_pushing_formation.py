@@ -60,7 +60,6 @@ WALL_THICKNESS = 0.1
 WALL_WIDTH = 2.0
 WALL_HEIGHT = 2.0
 
-# Contact approach.
 PUSH_APPROACH_DISTANCE = 0.8
 PUSH_APPROACH_SPEED = 0.03
 PUSH_APPROACH_OVERRUN = 0.12
@@ -77,7 +76,6 @@ PUSH_LATERAL_ALIGN_THRESH = 0.02
 PUSH_AUTO_ALIGN = False
 PUSH_POS_VEL_ENTRY_SETTLE = 0.6
 
-# Pushing feedforward.
 PUSH_FORCE = 5.0
 PUSH_FORCE_RAMP_TIME = 3.0
 PUSH_FORCE_RAMP_RATE = 3.0
@@ -105,9 +103,7 @@ PUSH_STABLE_MOTION_DISTANCE = 0.25
 PUSH_MAINTAIN_FORCE_RATIO = 0.85
 PUSH_FEEDFORWARD_BODY_X = True
 
-# Wall-pushing front contact face in the leader body frame. The redesigned tool
-# extends 60mm beyond the Beetle front edge/contact_point at x=0.26m, so the
-# CoG-relative x offset is 0.32m. The measured contact face is 0.53mm above CoG.
+# In the leader body frame the tool face lies 60 mm beyond the front contact point (x = 0.26 m), 0.53 mm above CoG.
 PUSH_END_EFFECTOR_OFFSET_X = 0.32
 PUSH_END_EFFECTOR_OFFSET_Z = 0.00053
 
@@ -123,7 +119,6 @@ PUSH_CONTACT_DX_FROM_CP = 0.0
 PUSH_CONTACT_DY_FROM_CP = 0.0
 PUSH_CONTACT_DZ_FROM_CP = 0.0
 
-# Exit behavior.
 PUSH_RETREAT_AFTER = True
 PUSH_RETREAT_DISTANCE = 0.20
 
@@ -986,10 +981,7 @@ class PushWithFeedforwardState(PushingStateBase):
                        if dynamic_push else PUSH_POSITION_LEAD)
         wall_start_pos = None
         advance_source = 'time'
-        # Dynamic mode uses the shared adaptive-force manager. When wall pose is
-        # available, use wall displacement as the progress/breakaway signal (the
-        # same object-mocap pattern towing uses); otherwise keep an explicit EE
-        # fallback for static tests and old launches.
+        # Use wall displacement for breakaway and progress when available, otherwise use EE displacement.
         stable_motion_distance = min(PUSH_MOVE_DISTANCE, PUSH_STABLE_MOTION_DISTANCE)
         stall_timeout_count = max(
             1, int(math.ceil(
@@ -1108,12 +1100,8 @@ class PushWithFeedforwardState(PushingStateBase):
                 target_lag = ee_advance - target_lead
                 target_pos = contact_pos + push_dir * target_lead
             else:
-                # Static push: keep the reference PUSH_POSITION_LEAD ahead of the
-                # measured EE so the position loop presses toward the wall even
-                # when the contact gate fired short of the real face (2026-07-04
-                # bag: a fixed target left err_p=-88mm and the XY PID pulled
-                # ~8.5N against the feedforward). Monotonic (never retreats) and
-                # rate-limited so mocap jumps cannot ratchet the target forward.
+                # Keep the static target ahead of the measured EE so position control assists the push.
+                # Advance monotonically at a bounded rate to reject mocap jumps.
                 target_lead = max(
                     target_lead,
                     min(ee_advance + PUSH_POSITION_LEAD,

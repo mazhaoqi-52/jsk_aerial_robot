@@ -1,16 +1,13 @@
 <launch>
-  <!-- Environment settings -->
   <arg name="real_machine" default="true"/>
   <arg name="simulation" default="true"/>
   
-  <!-- UAV parameters -->
   <arg name="module_id" default="1" />
   <arg name="rotation_angle" default="1.571" /> <!-- 90 degrees in radians -->
   <arg name="approach_height" default="0.48" /><!-- Adjusted for end-effector offset compensation -->
   
   <arg name="hover_duration" default="2.0" /> <!-- seconds to hover for initialization -->
   
-  <!-- Valve parameters -->
   <arg name="valve_ns" default="valve"/>
   <arg name="valve_id" default="85"/>
   <arg name="valve_x" default="3"/>
@@ -21,7 +18,6 @@
        doc="valve keeps the legacy upward demo; valve_downward selects the new model"/>
   <arg name="valve_support_height" default="1.5"/>
   
-  <!-- Debug mode -->
   <arg name="debug" default="false" />
   
   <!-- Emergency detection parameters -->
@@ -29,7 +25,6 @@
   <arg name="movement_threshold" default="0.01" /> 
   <arg name="yaw_threshold" default="0.05" /> 
   
-  <!-- Include valve position setup -->
   <include file="$(find beetle)/launch/valve_rotation_tasks/valve_pos.launch">
     <arg name="real_machine" value="$(arg real_machine)" />
     <arg name="simulation" value="$(arg simulation)" />
@@ -43,7 +38,6 @@
     <arg name="valve_support_height" value="$(arg valve_support_height)" />
   </include>
   
-  <!-- Single UAV valve rotation node -->
   <node name="valve_rotation_single_uav" pkg="beetle" type="valve_rotation_fang_single.py"
         output="screen">
     <param name="module_id" value="$(arg module_id)" />

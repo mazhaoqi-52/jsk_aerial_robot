@@ -15,7 +15,6 @@
   <arg name="end_effector_module_id"
        default="$(eval str(arg('module_ids')).replace(' ', '').split(',')[-1])" />
 
-  <!-- Spawn the modules using existing n_module_test launch -->
   <include file="$(find beetle)/launch/assembly_tasks/n_module_test.launch">
     <arg name="module_ids" value="$(arg module_ids)" />
     <arg name="dx" value="$(arg dx)" />

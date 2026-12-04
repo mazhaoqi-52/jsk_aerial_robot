@@ -33,9 +33,6 @@ from analyze_allocation_assembled import (
     GRAVITY,
 )
 
-# ------------------------------------------------------------------------
-# CONSTANTS & DEFAULT CONFIG
-# ------------------------------------------------------------------------
 THRUST_MAX = DEFAULT_THRUST_MAX  # Maximum thrust per rotor [N] - updated to 21.37N
 THRUST_MIN = 0.0  # Minimum thrust per rotor [N]
 WRENCH_ERROR_LIMIT = 1e-2  # Acceptable wrench error (2% tolerance)
@@ -51,7 +48,6 @@ DEFAULT_CONFIG = {
     "save_to_npz": False,
 }
 
-# Get default config file path using rospkg
 rospack = rospkg.RosPack()
 DEFAULT_CONFIG_FILE = os.path.join(rospack.get_path("beetle"), "config", "config_wrench_analysis.yaml")
 
@@ -60,9 +56,7 @@ def load_config(config_path=None):
     """Load configuration from YAML file, with defaults."""
     config = DEFAULT_CONFIG.copy()
     
-    # Try to find config file
     if config_path is None:
-        # Check if default config exists in current directory
         if os.path.exists(DEFAULT_CONFIG_FILE):
             config_path = DEFAULT_CONFIG_FILE
     
@@ -74,9 +68,6 @@ def load_config(config_path=None):
         print(f"Loaded config from: {config_path}")
     
     return config
-
-
-# ------------------------------------------------------------------------
 
 
 def check_wrench_available(
@@ -271,10 +262,8 @@ Examples:
 
     args = parser.parse_args()
 
-    # Load config from file first
     config = load_config(args.config)
 
-    # Override with command line arguments if provided
     if args.mode is not None:
         config["mode"] = args.mode
     if args.n_modules is not None:
@@ -290,7 +279,6 @@ Examples:
     if args.save_to_npz:
         config["save_to_npz"] = True
 
-    # Extract config values
     mode = config["mode"]
     n_modules = config["n_modules"]
     module_spacing = config["module_spacing"]
@@ -302,7 +290,6 @@ Examples:
     print(f"Configuration: {n_modules} module(s), spacing={module_spacing}m")
     print(f"Thrust max: {thrust_max}N, Tilt limit: ±{tilt_limit_deg}°")
 
-    # Load allocation matrix and physical parameters
     alloc_mat = get_alloc_mtx_assembled(n_modules, module_spacing)
     n_rotors = 4 * n_modules
     phys_params = get_assembled_physical_params(n_modules, module_spacing)
@@ -358,7 +345,7 @@ Examples:
         )
         print(f"Saved to '{filename}'.")
 
-    # ---------- Plotting 3D surface (same as original version) ----------
+    # Wrench envelope in world coordinates.
     dirs = []
     mags = []
     for i, pitch_deg in enumerate(pitch_list):
@@ -375,17 +362,14 @@ Examples:
     V = dirs[:, 1] * mags
     W = dirs[:, 2] * mags
 
-    # Reshape to (Npitch, Nyaw) grids for surface plotting
     endpoints = origins + np.column_stack((U, V, W))
     X = endpoints[:, 0].reshape(Npitch, Nyaw)
     Y = endpoints[:, 1].reshape(Npitch, Nyaw)
     Z = endpoints[:, 2].reshape(Npitch, Nyaw)
 
-    # Colormap by magnitude
     norm = plt.Normalize(result_map.min(), result_map.max())
     colors = cm.viridis(norm(result_map))
 
-    # Create 3D surface plot
     plt.style.use(["science", "no-latex"])
 
     if mode == "force":
@@ -413,7 +397,7 @@ Examples:
     fig.savefig(fig_filename, bbox_inches="tight", pad_inches=0.3, dpi=150)
     print(f"Saved figure to '{fig_filename}'.")
 
-    # ---------- 2D X–Z projection scatter plot ----------
+    # X-Z projection.
     fig2 = plt.figure(figsize=(5, 4))
     ax2 = fig2.add_subplot(111)
     sc2 = ax2.scatter(endpoints[:, 0], endpoints[:, 2], c=mags, cmap="viridis", s=8)

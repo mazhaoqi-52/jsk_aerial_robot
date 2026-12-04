@@ -1,5 +1,4 @@
 <launch>
-  <!-- External configurable arguments -->
   <arg name="module_ids" default="1,2,3" />
   <arg name="dx" default="1.0"
        doc="Initial Gazebo spawn spacing before assembly (m)" />
@@ -39,7 +38,6 @@
   <param name="/beetle/n_module_test/end_effector_model" type="str"
          value="$(arg end_effector_model)" />
   
-  <!-- for 1st Beetle (leftmost) -->
   <group if="$(eval len(arg('module_ids').split(',')) > 0)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[0].strip())"/>
@@ -55,7 +53,6 @@
     </include>
   </group>
 
-  <!-- for 2nd Beetle (middle) -->
   <group if="$(eval len(arg('module_ids').split(',')) > 1)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[1].strip())"/>
@@ -71,7 +68,6 @@
     </include>
   </group>
 
-  <!-- for 3rd Beetle (rightmost) -->
   <group if="$(eval len(arg('module_ids').split(',')) > 2)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[2].strip())"/>
@@ -87,7 +83,6 @@
     </include>
   </group>
 
-  <!-- for 4th Beetle -->
   <group if="$(eval len(arg('module_ids').split(',')) > 3)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[3].strip())"/>
@@ -103,7 +98,6 @@
     </include>
   </group>
 
-  <!-- for 5th Beetle -->
   <group if="$(eval len(arg('module_ids').split(',')) > 4)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[4].strip())"/>
@@ -119,7 +113,6 @@
     </include>
   </group>
 
-  <!-- for 6th Beetle -->
   <group if="$(eval len(arg('module_ids').split(',')) > 5)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[5].strip())"/>
@@ -135,7 +128,6 @@
     </include>
   </group>
 
-  <!-- for 7th Beetle -->
   <group if="$(eval len(arg('module_ids').split(',')) > 6)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[6].strip())"/>
@@ -151,7 +143,6 @@
     </include>
   </group>
 
-  <!-- for 8th Beetle -->
   <group if="$(eval len(arg('module_ids').split(',')) > 7)">
     <include file="$(find beetle)/launch/bringup.launch">
       <arg name="robot_id"      value="$(eval arg('module_ids').split(',')[7].strip())"/>
@@ -179,5 +170,4 @@
     <arg name="valve_yaw" value="$(arg valve_yaw)" />
   </include>
 
-<!-- just copy more Beetle as needed -->
 </launch>

@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""
-Single UAV Valve Rotation using SMACH State Machine
-Cleaned version with redundant code removed.
-"""
+"""Single-UAV valve rotation state machine."""
 
 import sys
 import os
 
-# Add current directory FIRST to ensure local imports work correctly
 current_dir = os.path.dirname(os.path.abspath(__file__))
 if current_dir not in sys.path:
-    sys.path.insert(0, current_dir)  # Insert at beginning for priority
+    sys.path.insert(0, current_dir)
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '../..'))
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
-import demo_common  # shared demo helpers (script/demos is on the path above)
+import demo_common
 
 import rospy
 import smach
@@ -32,7 +28,6 @@ from trajectory import (
 from simplified_motion_controller import SimplifiedMotionController
 from beetle_interface import BeetleInterface
 
-# Import the local insertion optimizer
 from insertion_optimizer import InsertionOptimizer
 
 
@@ -44,14 +39,12 @@ class SingleUAVStateBase(smach.State):
         smach.State.__init__(self, outcomes=outcomes, input_keys=input_keys or [], output_keys=output_keys or [])
         self.module_id = module_id
 
-        # Initialize BeetleInterface for control
         self.beetle = BeetleInterface(module_id=module_id, debug_view=False)
 
         self.motion_controller = SimplifiedMotionController(self.beetle)
 
         rospy.loginfo(f"Initialized UAV{module_id} with BeetleInterface and motion controller")
 
-        # Parameters
         self.position_threshold = 0.03
         self.yaw_threshold = 0.05236
         self.yaw_precision_levels = {
@@ -73,7 +66,6 @@ class SingleUAVStateBase(smach.State):
             'rotation_distance': None
         }
 
-        # Backward compatibility properties
         self.is_simulation = self.beetle.is_simulation
         self.pub = self.beetle.nav_pub  # For backward compatibility
 
@@ -155,20 +147,17 @@ class SingleUAVStateBase(smach.State):
             rospy.logwarn("No valve position available for insertion geometry")
             return
 
-        # Calculate spoke angle (which beam was selected)
         valve_x, valve_y = self.valve_pos[0], self.valve_pos[1]
         spoke_angle = math.atan2(
             current_position[1] - valve_y,
             current_position[0] - valve_x
         )
 
-        # Calculate initial distance for reference
         initial_distance = math.sqrt(
             (current_position[0] - valve_x)**2 +
             (current_position[1] - valve_y)**2
         )
 
-        # Save only essential beam-return info
         self.insertion_info = {
             'initial_position': (current_position[0], current_position[1], current_position[2]),
             'initial_yaw': self.current_yaw,
@@ -199,7 +188,6 @@ class SingleUAVStateBase(smach.State):
         if current_valve_yaw is None:
             current_valve_yaw = self.valve_yaw
 
-        # Get essential values
         initial_valve_yaw = self.insertion_info['initial_yaw']
         initial_distance = self.insertion_info['initial_distance']
         spoke_angle = self.insertion_info['spoke_angle']
@@ -210,7 +198,6 @@ class SingleUAVStateBase(smach.State):
         valve_rotation = current_valve_yaw - initial_valve_yaw
         rotated_spoke_angle = spoke_angle + valve_rotation
 
-        # Calculate new beam position
         rotated_beam_x = valve_center[0] + initial_distance * math.cos(rotated_spoke_angle)
         rotated_beam_y = valve_center[1] + initial_distance * math.sin(rotated_spoke_angle)
         rotated_beam_z = initial_z
@@ -222,7 +209,6 @@ class SingleUAVStateBase(smach.State):
 
     def wait_for_positions(self):
         rospy.loginfo("Waiting for UAV and valve positions...")
-        # Use BeetleInterface data availability check
         start_time = rospy.get_time()
         while rospy.get_time() - start_time < 5.0:
             if self.beetle.getUavPos() is not None and self.beetle.getValvePos() is not None:
@@ -280,7 +266,6 @@ class SingleUAVStateBase(smach.State):
                 target_pos, target_yaw
             )
 
-            # Log progress every 1 second
             elapsed = rospy.get_time() - start_time
             if int(elapsed) != int(elapsed - 0.1):  # Log approximately every second
                 current_pos = self.get_current_position()
@@ -309,29 +294,24 @@ class SingleUAVStateBase(smach.State):
         """
         current_time = time.time()
 
-        # Add current position to history
         contact_position_history.append((current_time, current_pos[:3]))  # Only XYZ
 
         # Keep only recent history (last stability_duration + 1 seconds)
         cutoff_time = current_time - stability_duration - 1.0
         contact_position_history[:] = [(t, pos) for t, pos in contact_position_history if t >= cutoff_time]
 
-        # Need sufficient history for stability analysis
         if len(contact_position_history) < 10:  # At least 10 data points
             return False
 
-        # Check if we have enough stable duration
         oldest_time = contact_position_history[0][0]
         if current_time - oldest_time < stability_duration:
             return False
 
-        # Calculate position variance over the stable duration
         stable_positions = [pos for t, pos in contact_position_history if current_time - t <= stability_duration]
 
         if len(stable_positions) < 5:
             return False
 
-        # Calculate centroid
         centroid = [
             sum(pos[0] for pos in stable_positions) / len(stable_positions),
             sum(pos[1] for pos in stable_positions) / len(stable_positions),
@@ -365,8 +345,6 @@ class SingleUAVStateBase(smach.State):
             New trajectory object or None if failed
         """
         try:
-            # Calculate actual valve center based on contact position
-            # Get optimal end-effector distance
             optimizer = InsertionOptimizer()
             end_effector_distance = optimizer.get_optimal_end_effector_distance()
 
@@ -379,7 +357,6 @@ class SingleUAVStateBase(smach.State):
             original_valve_center = valve_center
             contact_based_center = (contact_ee_x, contact_ee_y, valve_center[2])
 
-            # Use weighted average to get more stable valve center estimate
             weight = 0.7  # Give more weight to contact-based estimate
             estimated_valve_center = (
                 weight * contact_based_center[0] + (1-weight) * original_valve_center[0],
@@ -392,7 +369,6 @@ class SingleUAVStateBase(smach.State):
             dy = contact_position[1] - estimated_valve_center[1]
             actual_radius = math.sqrt(dx*dx + dy*dy)
 
-            # Validate radius is reasonable (between 0.05m and 0.2m)
             if actual_radius < 0.05 or actual_radius > 0.2:
                 rospy.logwarn(f"Calculated radius {actual_radius:.3f}m is outside reasonable range, using original valve center")
                 estimated_valve_center = original_valve_center
@@ -400,7 +376,6 @@ class SingleUAVStateBase(smach.State):
                 dy = contact_position[1] - estimated_valve_center[1]
                 actual_radius = math.sqrt(dx*dx + dy*dy)
 
-            # Calculate start angle from contact position
             start_angle = math.atan2(dy, dx)
 
             rospy.loginfo(f"=== TRAJECTORY REPLANNING FROM STABLE CONTACT ===")
@@ -410,7 +385,6 @@ class SingleUAVStateBase(smach.State):
             rospy.loginfo(f"Rotation radius: {actual_radius:.3f}m")
             rospy.loginfo(f"Start angle: {math.degrees(start_angle):.1f} deg")
 
-            # Create new trajectory using existing function
             new_trajectory = create_constant_distance_trajectory(
                 current_uav_pos=contact_position,
                 current_uav_yaw=contact_yaw,
@@ -469,7 +443,6 @@ class SingleUAVStateBase(smach.State):
         if hasattr(self, 'emergency_stop'):
             self.emergency_stop.set()
 
-        # Wait for emergency thread to finish if it exists
         if hasattr(self, 'emergency_thread') and self.emergency_thread.is_alive():
             try:
                 self.emergency_thread.join(timeout=2.0)  # Wait up to 2 seconds
@@ -503,7 +476,6 @@ class SingleUAVStateBase(smach.State):
                 try:
                     rate.sleep()
                 except rospy.exceptions.ROSInterruptException:
-                    # ROS is shutting down, exit gracefully
                     rospy.loginfo("Emergency monitoring thread stopping due to ROS shutdown")
                     break
         except Exception as e:
@@ -518,14 +490,12 @@ class SingleUAVStateBase(smach.State):
             return False
 
         if self.last_position is not None:
-            # Check 3D movement
             movement = math.sqrt(
                 (current_pos[0] - self.last_position[0])**2 +
                 (current_pos[1] - self.last_position[1])**2 +
                 (current_pos[2] - self.last_position[2])**2
             )
 
-            # Check yaw movement
             yaw_movement = abs(self.normalize_angle(self.current_yaw - self.last_yaw))
 
             # Consider it stuck only if BOTH position AND yaw are not moving
@@ -535,11 +505,9 @@ class SingleUAVStateBase(smach.State):
             if position_stuck and yaw_stuck:
                 if self.stuck_start_time is None:
                     self.stuck_start_time = time.time()
-                    # Only log when stuck detection starts for the first time
                     rospy.loginfo("[WARN] UAV movement below threshold - starting stuck detection timer")
                 else:
                     stuck_duration = time.time() - self.stuck_start_time
-                    # Only log every 10 seconds to reduce noise, and only if duration is significant
                     if stuck_duration > 10.0 and int(stuck_duration) % 10 == 0:
                         rospy.logwarn(f"UAV stuck duration: {stuck_duration:.1f}s / {self.stuck_threshold:.1f}s")
 
@@ -548,14 +516,11 @@ class SingleUAVStateBase(smach.State):
                         return True
             else:
                 if self.stuck_start_time is not None:
-                    # Only log when transitioning from stuck to moving, and only if stuck time was significant
                     stuck_duration = time.time() - self.stuck_start_time
                     if stuck_duration > 3.0:  # Only log if we were stuck for more than 3 seconds
                         rospy.loginfo(f"Movement resumed after {stuck_duration:.1f}s - resetting stuck timer")
-                    # Reset stuck timer silently for short durations
                     self.stuck_start_time = None
                 else:
-                    # Normal movement - no logging needed
                     pass
 
         self.last_position = current_pos
@@ -573,11 +538,9 @@ class SingleUAVStateBase(smach.State):
         start_x, start_y = start_pos[0], start_pos[1]
         target_x, target_y = target_pos[0], target_pos[1]
 
-        # Vector from start to target
         dx = target_x - start_x
         dy = target_y - start_y
 
-        # Vector from start to valve center
         fx = valve_center_x - start_x
         fy = valve_center_y - start_y
 
@@ -587,31 +550,16 @@ class SingleUAVStateBase(smach.State):
 
         t = (fx * dx + fy * dy) / (dx * dx + dy * dy)
 
-        # Closest point on trajectory to valve center
         closest_x = start_x + t * dx
         closest_y = start_y + t * dy
 
-        # Distance from valve center to closest point
         distance_to_trajectory = math.sqrt((closest_x - valve_center_x)**2 + (closest_y - valve_center_y)**2)
 
-        # Check if trajectory passes too close to valve center
         safe_distance = 0.3  # 30cm safe distance
         return distance_to_trajectory < safe_distance and 0 <= t <= 1
 
     def execute_safe_movement_to_position(self, target_pos, target_yaw):
-        """
-        Execute safe three-stage movement following strict axis-locking principles:
-        Stage 1: XY positioning only (Z and yaw locked)
-        Stage 2: Yaw adjustment with end-effector compensation (XY and Z locked)
-        Stage 3: Z descent only (XY and yaw locked)
-
-        Args:
-            target_pos: (x, y, z) target UAV position
-            target_yaw: Target UAV yaw angle
-
-        Returns:
-            bool: Success status
-        """
+        """Position in XY, adjust yaw with EE compensation, then descend with XY and yaw locked."""
         try:
             current_pos = self.get_current_position()
             if current_pos is None:
@@ -636,9 +584,6 @@ class SingleUAVStateBase(smach.State):
             stage1_target = (target_pos[0], target_pos[1], current_pos[2])
             stage1_yaw = self.current_yaw  # Keep current yaw
 
-            # Use the three-stage movement implementation
-            # This is a simplified version - the full implementation would call
-            # actual movement methods that should be implemented in child classes
             rospy.loginfo("Stage 1: XY movement completed (simplified)")
 
             # === STAGE 2: YAW ADJUSTMENT ===
@@ -662,23 +607,7 @@ class SingleUAVStateBase(smach.State):
 
     def execute_integrated_three_stage_insertion(self, start_pos, target_pos, target_yaw,
                                                intermediate_distance=1.0):
-        """
-        Execute integrated three-stage segmented insertion strategy (optimized with existing methods)
-
-        Stage strategy:
-        1. First stage: Yaw alignment only - Align UAV yaw angle with valve yaw angle
-        2. Second stage: Move while maintaining yaw - Keep current yaw unchanged, move to 1m from valve
-        3. Third stage: Precise insertion - Perform trajectory planning from current point to complete valve insertion
-
-        Args:
-            start_pos: Starting position
-            target_pos: Target insertion position
-            target_yaw: Target yaw angle
-            intermediate_distance: Intermediate stop distance (default 1m)
-
-        Returns:
-            bool: Success status
-        """
+        """Align with the valve yaw, move to the intermediate standoff, then align the claws for insertion."""
         rospy.loginfo("=== INTEGRATED THREE-STAGE SEGMENTED INSERTION ===")
         rospy.loginfo("ENHANCED STRATEGY with TWO-PHASE YAW ADJUSTMENT:")
         rospy.loginfo("  Stage 1: VALVE YAW ALIGNMENT - align UAV yaw with valve yaw (preparation)")
@@ -688,19 +617,17 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo("    Phase 3B: XY positioning with spoke yaw locked")
         rospy.loginfo("    Phase 3C: Z insertion with XY and spoke yaw locked")
 
-        # === STAGE 1: VALVE YAW ALIGNMENT (PREPARATION PHASE) ===
         rospy.loginfo("--- STAGE 1: VALVE YAW ALIGNMENT (PREPARATION PHASE) ---")
-        valve_yaw_target = self.valve_yaw  # First align with valve yaw for consistent approach
+        valve_yaw_target = self.valve_yaw
         rospy.loginfo(f"Valve yaw: {math.degrees(valve_yaw_target):.1f} deg")
         rospy.loginfo(f"Current yaw: {math.degrees(self.current_yaw):.1f} deg")
         valve_yaw_change = abs(self.normalize_angle(valve_yaw_target - self.current_yaw))
         rospy.loginfo(f"Required valve yaw change: {math.degrees(valve_yaw_change):.1f} deg")
 
-        # Stage 1: Align with valve yaw first (preparation for consistent approach)
         stage1_success = self.motion_controller.execute_progressive_precision_trajectory(
-            start_pos, start_pos, valve_yaw_target,  # Align with valve yaw first
+            start_pos, start_pos, valve_yaw_target,
             final_pos_threshold=0.05,   # Allow some position drift during rotation
-            final_yaw_threshold=self.yaw_precision_levels['fine']   # Enhanced: 0.86 deg precision (was 0.015)
+            final_yaw_threshold=self.yaw_precision_levels['fine']
         )
 
         if not stage1_success:
@@ -718,7 +645,6 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"  Valve yaw error: {math.degrees(valve_yaw_error):.3f} deg")
         rospy.loginfo(f"  Required precision: {math.degrees(0.02):.3f} deg")
 
-        # ENHANCED: Validation for Stage 1 valve yaw alignment
         if valve_yaw_error > 0.05236:  # 3.0 deg tolerance for preparation phase (tightened)
             rospy.logwarn(f"Stage 1 valve yaw alignment insufficient: {math.degrees(valve_yaw_error):.3f} deg > {math.degrees(0.05236):.3f} deg")
             rospy.logwarn("UAV is not properly aligned with valve for consistent approach")
@@ -727,7 +653,7 @@ class SingleUAVStateBase(smach.State):
 
         rospy.loginfo("NOTE: Spoke gap alignment will occur in Phase 3A during precision insertion")
 
-        # ADAPTIVE TRAJECTORY REPLANNING: Get actual position after Stage 1 for Stage 2 replanning
+        # Replan from the measured pose after alignment.
         stage1_actual_pos = self.get_current_position()
         stage1_actual_yaw = self.current_yaw
         if stage1_actual_pos is None:
@@ -738,7 +664,6 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"Planned Stage 1 end: ({start_pos[0]:.3f}, {start_pos[1]:.3f}, {start_pos[2]:.3f}) at {math.degrees(valve_yaw_target):.1f} deg")
         rospy.loginfo(f"Actual Stage 1 end: ({stage1_actual_pos[0]:.3f}, {stage1_actual_pos[1]:.3f}, {stage1_actual_pos[2]:.3f}) at {math.degrees(stage1_actual_yaw):.1f} deg")
 
-        # Calculate Stage 1 deviation for adaptive replanning
         stage1_pos_deviation = math.sqrt((stage1_actual_pos[0] - start_pos[0])**2 +
                                        (stage1_actual_pos[1] - start_pos[1])**2 +
                                        (stage1_actual_pos[2] - start_pos[2])**2)
@@ -748,14 +673,12 @@ class SingleUAVStateBase(smach.State):
 
         if stage1_pos_deviation > 0.025 or stage1_yaw_deviation > 0.05236:  # Tightened thresholds: 25mm position, 3.0 deg yaw
             rospy.logwarn(f"Significant Stage 1 deviation detected - applying position correction")
-            # Use progressive control for correction
             correction_success = self.motion_controller.execute_progressive_precision_trajectory(
                 self.get_current_position(), start_pos, valve_yaw_target,
                 final_pos_threshold=0.015, final_yaw_threshold=0.02  # 15mm, 1.1 deg final precision
             )
             if correction_success:
                 rospy.loginfo("[OK] Stage 1 position correction successful")
-                # Re-acquire corrected position
                 stage1_actual_pos = self.get_current_position()
                 stage1_actual_yaw = self.get_current_yaw()
             else:
@@ -763,14 +686,12 @@ class SingleUAVStateBase(smach.State):
         else:
             rospy.loginfo(f"Stage 1 deviation minimal - proceeding with adaptive replanning")
 
-        # === STAGE 2: POSITION MOVE WITH VALVE YAW LOCKED ===
         rospy.loginfo("--- STAGE 2: POSITION MOVE (VALVE YAW LOCKED) ---")
 
         # ADAPTIVE REPLANNING: Use actual Stage 1 position instead of planned position
         aligned_pos = stage1_actual_pos  # Use actual position from Stage 1
         aligned_yaw = stage1_actual_yaw  # Use actual yaw from Stage 1
 
-        # Recalculate intermediate position based on ACTUAL current position
         direction_to_valve = math.atan2(target_pos[1] - aligned_pos[1], target_pos[0] - aligned_pos[0])
         intermediate_x = target_pos[0] - intermediate_distance * math.cos(direction_to_valve)
         intermediate_y = target_pos[1] - intermediate_distance * math.sin(direction_to_valve)
@@ -783,9 +704,7 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"  Recalculated intermediate target: ({intermediate_x:.3f}, {intermediate_y:.3f}, {intermediate_z:.3f})")
         rospy.loginfo(f"  Using actual yaw: {math.degrees(aligned_yaw):.1f} deg (valve yaw locked)")
 
-        # Stage 2: Move to intermediate position with VALVE YAW LOCKED
         rospy.loginfo("CRITICAL: VALVE YAW LOCKED during position movement (spoke alignment later)")
-        # Calculate distance and use improved speed for efficiency
         stage2_distance = math.sqrt((intermediate_x - aligned_pos[0])**2 + (intermediate_y - aligned_pos[1])**2)
         stage2_speed = 0.25  #  提速: 从0.15提升到0.25 m/s
         stage2_duration = max(8.0, stage2_distance / stage2_speed)  # 减少最小持续时间
@@ -809,7 +728,7 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo("[OK] Stage 2 completed: Position move with valve yaw locked successful")
         rospy.loginfo("NOTE: UAV is now 1m from valve, ready for spoke gap alignment in Phase 3A")
 
-        # ADAPTIVE TRAJECTORY REPLANNING: Get actual position after Stage 2 for Stage 3 replanning
+        # Re-anchor the insertion trajectory after translation.
         stage2_actual_pos = self.get_current_position()
         stage2_actual_yaw = self.current_yaw
         if stage2_actual_pos is None:
@@ -820,7 +739,6 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"Planned Stage 2 end: ({intermediate_pos[0]:.3f}, {intermediate_pos[1]:.3f}, {intermediate_pos[2]:.3f}) at {math.degrees(aligned_yaw):.1f} deg")
         rospy.loginfo(f"Actual Stage 2 end: ({stage2_actual_pos[0]:.3f}, {stage2_actual_pos[1]:.3f}, {stage2_actual_pos[2]:.3f}) at {math.degrees(stage2_actual_yaw):.1f} deg")
 
-        # Calculate Stage 2 deviation for adaptive replanning
         stage2_pos_deviation = math.sqrt((stage2_actual_pos[0] - intermediate_pos[0])**2 +
                                        (stage2_actual_pos[1] - intermediate_pos[1])**2 +
                                        (stage2_actual_pos[2] - intermediate_pos[2])**2)
@@ -830,14 +748,12 @@ class SingleUAVStateBase(smach.State):
 
         if stage2_pos_deviation > 0.035 or stage2_yaw_deviation > 0.05236:  # Tightened thresholds: 35mm position, 3.0 deg yaw
             rospy.logwarn(f"Significant Stage 2 deviation detected - applying position correction")
-            # Use progressive control for correction
             correction_success = self.motion_controller.execute_progressive_precision_trajectory(
                 self.get_current_position(), intermediate_pos, aligned_yaw,
                 final_pos_threshold=0.020, final_yaw_threshold=0.02  # 20mm, 1.1 deg final precision
             )
             if correction_success:
                 rospy.loginfo("[OK] Stage 2 position correction successful")
-                # Re-acquire corrected position
                 stage2_actual_pos = self.get_current_position()
                 stage2_actual_yaw = self.get_current_yaw()
             else:
@@ -845,7 +761,6 @@ class SingleUAVStateBase(smach.State):
         else:
             rospy.loginfo(f"Stage 2 deviation minimal - proceeding with adaptive Stage 3 replanning")
 
-        # === STAGE 3: THREE-PHASE PRECISION INSERTION ===
         rospy.loginfo("--- STAGE 3: THREE-PHASE PRECISION INSERTION ---")
         rospy.loginfo("CORRECTED SEQUENCE: First XY positioning, THEN spoke yaw alignment, THEN Z insertion")
         rospy.loginfo("PHASE 3A: XY positioning with valve yaw locked")
@@ -860,16 +775,13 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"  Using actual Stage 2 position: ({intermediate_actual_pos[0]:.6f}, {intermediate_actual_pos[1]:.6f}, {intermediate_actual_pos[2]:.6f})")
         rospy.loginfo(f"  Re-planning insertion trajectory from ACTUAL current position")
 
-        # Calculate final insertion path from actual current position
         distance_to_valve = math.sqrt((target_pos[0] - intermediate_actual_pos[0])**2 +
                                     (target_pos[1] - intermediate_actual_pos[1])**2)
         rospy.loginfo(f"Recalculated final insertion distance: {distance_to_valve:.3f}m")
 
-        # PHASE 3A: XY positioning with valve yaw locked (FIRST)
         rospy.loginfo("=== PHASE 3A: XY POSITIONING WITH VALVE YAW LOCKED ===")
         current_yaw = intermediate_actual_yaw  # Use actual yaw from Stage 2
 
-        # Calculate XY target (maintain current Z for now)
         xy_target = (target_pos[0], target_pos[1], intermediate_actual_pos[2])
         xy_distance = math.sqrt((target_pos[0] - intermediate_actual_pos[0])**2 +
                                (target_pos[1] - intermediate_actual_pos[1])**2)
@@ -896,7 +808,6 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"Planned Phase 3A end: ({xy_target[0]:.3f}, {xy_target[1]:.3f}, {xy_target[2]:.3f}) at {math.degrees(current_yaw):.1f} deg")
         rospy.loginfo(f"Actual Phase 3A end: ({phase3a_actual_pos[0]:.3f}, {phase3a_actual_pos[1]:.3f}, {phase3a_actual_pos[2]:.3f}) at {math.degrees(phase3a_actual_yaw):.1f} deg")
 
-        # Calculate Phase 3A deviation
         phase3a_pos_deviation = math.sqrt((phase3a_actual_pos[0] - xy_target[0])**2 +
                                          (phase3a_actual_pos[1] - xy_target[1])**2 +
                                          (phase3a_actual_pos[2] - xy_target[2])**2)
@@ -904,7 +815,6 @@ class SingleUAVStateBase(smach.State):
 
         rospy.loginfo(f"Phase 3A deviations: Position {phase3a_pos_deviation*1000:.1f}mm, Yaw {math.degrees(phase3a_yaw_deviation):.2f} deg")
 
-        # PHASE 3B: Spoke gap yaw alignment (AFTER XY positioning)
         rospy.loginfo("=== PHASE 3B: SPOKE GAP YAW ALIGNMENT (CRITICAL FOR INSERTION) ===")
         rospy.loginfo("NOW rotating from valve yaw to spoke gap insertion angle")
 
@@ -914,14 +824,12 @@ class SingleUAVStateBase(smach.State):
 
         yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
-        # ENHANCED DEBUGGING: Show spoke gap alignment details
         rospy.loginfo(f"Phase 3B spoke gap alignment diagnosis (ADAPTIVE):")
         rospy.loginfo(f"  Current yaw (actual from 3A): {math.degrees(current_yaw):.3f} deg")
         rospy.loginfo(f"  Target yaw (spoke aligned): {math.degrees(target_yaw):.3f} deg")
         rospy.loginfo(f"  Required spoke alignment rotation: {math.degrees(yaw_error):.3f} deg")
         rospy.loginfo(f"  Precision threshold: {math.degrees(0.02):.3f} deg")
 
-        # CRITICAL: This is the spoke gap alignment phase (AFTER XY positioning)
         if yaw_error > 0.02:  # 1.15 deg threshold for precise spoke insertion
             rospy.loginfo(f"[OK] SPOKE GAP ALIGNMENT needed: rotating {math.degrees(yaw_error):.3f} deg for insertion")
             if not self.execute_yaw_adjustment_with_compensation(target_yaw):
@@ -942,18 +850,15 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo(f"Target Phase 3B end: spoke yaw {math.degrees(target_yaw):.1f} deg")
         rospy.loginfo(f"Actual Phase 3B end: ({phase3b_actual_pos[0]:.3f}, {phase3b_actual_pos[1]:.3f}, {phase3b_actual_pos[2]:.3f}) at {math.degrees(phase3b_actual_yaw):.1f} deg")
 
-        # Calculate Phase 3B yaw deviation
         phase3b_yaw_deviation = abs(self.normalize_angle(phase3b_actual_yaw - target_yaw))
         rospy.loginfo(f"Phase 3B yaw deviation: {math.degrees(phase3b_yaw_deviation):.2f} deg")
 
-        # PHASE 3C: Z insertion with XY and spoke yaw locked
         rospy.loginfo("=== PHASE 3C: Z INSERTION WITH XY AND SPOKE YAW LOCKED ===")
 
         # ADAPTIVE REPLANNING: Use actual Phase 3B position and yaw
         current_pos_after_yaw = phase3b_actual_pos  # Use actual position from Phase 3B
         current_spoke_yaw = phase3b_actual_yaw  # Use actual yaw from Phase 3B
 
-        # Calculate Z target (maintain current XY from actual position)
         z_target = (current_pos_after_yaw[0], current_pos_after_yaw[1], target_pos[2])
         z_distance = abs(target_pos[2] - current_pos_after_yaw[2])
 
@@ -968,7 +873,6 @@ class SingleUAVStateBase(smach.State):
         else:
             rospy.loginfo("Z position already at target for spoke insertion, skipping Phase 3C")
 
-        # FINAL ADAPTIVE VERIFICATION: Check final position against original target
         final_actual_pos = self.get_current_position()
         final_actual_yaw = self.current_yaw
         if final_actual_pos is not None:
@@ -998,7 +902,6 @@ class SingleUAVStateBase(smach.State):
 
         rospy.loginfo("[OK] Stage 3 completed: Precision insertion successful")
 
-        # Final comprehensive verification with adaptive trajectory results
         if final_actual_pos is not None:
             rospy.loginfo("=== INTEGRATED THREE-STAGE INSERTION COMPLETED ===")
             rospy.loginfo("ADAPTIVE TRAJECTORY REPLANNING SUMMARY:")
@@ -1017,8 +920,6 @@ class SingleUAVStateBase(smach.State):
         rospy.loginfo("[OK] ADAPTIVE INTEGRATED THREE-STAGE INSERTION COMPLETED (with warnings)")
         return True
 
-    # === PRECISION MOVEMENT CONTROL METHODS FOR STAGE 3 ===
-
     def execute_yaw_adjustment_with_compensation(self, target_yaw):
         """
         Phase 3A: Yaw adjustment using end-effector compensation (with feedback control)
@@ -1034,13 +935,11 @@ class SingleUAVStateBase(smach.State):
                 rospy.logerr(f"Attempt {attempt+1}: Cannot get current position")
                 continue
 
-            # Calculate current yaw angle difference
             current_yaw = self.current_yaw
             yaw_diff = self.normalize_angle(target_yaw - current_yaw)
 
             rospy.loginfo(f"Attempt {attempt+1}: Yaw error = {math.degrees(abs(yaw_diff)):.2f} deg")
 
-            # Check if precision requirements are already met
             if abs(yaw_diff) <= yaw_threshold:
                 rospy.loginfo(f"[OK] Yaw already within tolerance ({math.degrees(abs(yaw_diff)):.3f} deg <= {math.degrees(yaw_threshold):.3f} deg)")
                 return True
@@ -1058,7 +957,6 @@ class SingleUAVStateBase(smach.State):
                 rospy.logwarn(f"Attempt {attempt+1}: Motion controller reported failure")
                 continue
 
-            # Validate results
             rospy.sleep(0.5)  # Allow settling time
             final_yaw_error = abs(self.normalize_angle(target_yaw - self.current_yaw))
             rospy.loginfo(f"Attempt {attempt+1}: Final yaw error = {math.degrees(final_yaw_error):.3f} deg")
@@ -1086,7 +984,6 @@ class SingleUAVStateBase(smach.State):
             rospy.loginfo(f"Using locked position as actual start: ({actual_start_pos[0]:.3f}, {actual_start_pos[1]:.3f}, {actual_start_pos[2]:.3f})")
             rospy.loginfo(f"Original start position: ({start_pos[0]:.3f}, {start_pos[1]:.3f}, {start_pos[2]:.3f})")
 
-            # Calculate position offset to diagnose state transition issues
             pos_drift = math.sqrt(
                 (actual_start_pos[0] - start_pos[0])**2 +
                 (actual_start_pos[1] - start_pos[1])**2 +
@@ -1112,24 +1009,20 @@ class SingleUAVStateBase(smach.State):
 
             rospy.loginfo(f"Attempt {attempt+1}: XY error = {xy_distance*1000:.1f}mm")
 
-            # Check if precision requirements are already met
             if xy_distance <= position_threshold:
                 rospy.loginfo(f"[OK] XY position already within tolerance ({xy_distance*1000:.1f}mm <= {position_threshold*1000:.1f}mm)")
                 return True
 
             rospy.loginfo(f"XY movement needed: {xy_distance*1000:.1f}mm")
 
-            # REAL MACHINE OPTIMIZATION: Use relaxed thresholds and longer duration
             is_simulation = rospy.get_param("~simulation", True)
 
             if is_simulation:
-                # Simulation parameters - higher precision
                 rospy.loginfo("Using optimized motion controller for XY-only movement (simulation)")
                 duration = max(6.0, xy_distance / 0.08)  # 80mm/s for precision XY movement
                 pos_thresh = position_threshold  # 10mm
                 yaw_thresh = 0.01  # Strict yaw precision
             else:
-                # Real machine parameters - relaxed for stability
                 rospy.loginfo("Using REAL MACHINE optimized controller (relaxed thresholds)")
                 duration = max(15.0, xy_distance / 0.05)  # Slower 50mm/s for real machine
                 pos_thresh = 0.05  # Relaxed to 50mm for real machine
@@ -1146,7 +1039,6 @@ class SingleUAVStateBase(smach.State):
                 rospy.logwarn(f"Attempt {attempt+1}: Motion controller reported failure")
                 continue
 
-            # Validate results
             rospy.sleep(0.5)  # Allow settling time
             final_pos = self.get_current_position()
             if final_pos is None:
@@ -1161,16 +1053,13 @@ class SingleUAVStateBase(smach.State):
             rospy.loginfo(f"Attempt {attempt+1}: Final errors - XY: {final_xy_error*1000:.1f}mm, Z drift: {final_z_drift*1000:.1f}mm, Yaw drift: {math.degrees(final_yaw_drift):.2f} deg")
             rospy.loginfo(f"Attempt {attempt+1}: Target XY: ({target_pos[0]:.3f}, {target_pos[1]:.3f}), Actual XY: ({final_pos[0]:.3f}, {final_pos[1]:.3f})")
 
-            # REAL MACHINE OPTIMIZATION: Relaxed validation criteria
             is_simulation = rospy.get_param("~simulation", True)
 
             if is_simulation:
-                # Simulation validation - strict
                 xy_threshold = position_threshold  # 10mm
                 z_drift_threshold = 0.015  # 15mm Z drift tolerance
                 yaw_drift_threshold = 0.05236  # 3.0 deg yaw drift tolerance (tightened)
             else:
-                # Real machine validation - relaxed
                 xy_threshold = 0.05  # 50mm tolerance for real machine
                 z_drift_threshold = 0.03  # 30mm Z drift tolerance
                 yaw_drift_threshold = 0.05236   # 3.0 deg yaw drift tolerance (tightened)
@@ -1216,16 +1105,13 @@ class SingleUAVStateBase(smach.State):
 
             rospy.loginfo(f"Attempt {attempt+1}: Z error = {z_distance*1000:.1f}mm")
 
-            # Check if precision requirements are already met
             if z_distance <= position_threshold:
                 rospy.loginfo(f"[OK] Z position already within tolerance ({z_distance*1000:.1f}mm <= {position_threshold*1000:.1f}mm)")
                 return True
 
             rospy.loginfo(f"Z insertion needed: {z_distance*1000:.1f}mm")
 
-            # CRITICAL FIX: Use the correct axis_lock_mode for Z-only movement
-            # xy_yaw mode locks Z and allows XY+yaw, but we want Z-only movement
-            # Use z_only mode which locks XY and yaw, allows only Z movement
+            # Keep XY and yaw locked during vertical insertion.
             success = self.motion_controller.execute_vel_accel_trajectory(
                 current_pos, z_target, current_yaw,
                 duration=max(6.0, z_distance / 0.04),  # 40mm/s for precision Z insertion
@@ -1238,7 +1124,6 @@ class SingleUAVStateBase(smach.State):
                 rospy.logwarn(f"Attempt {attempt+1}: Motion controller reported failure")
                 continue
 
-            # Validate results
             rospy.sleep(0.5)  # Allow settling time
             final_pos = self.get_current_position()
             if final_pos is None:
@@ -1267,10 +1152,6 @@ class SingleUAVStateBase(smach.State):
         rospy.logerr(f"[FAIL] Z insertion failed after {max_attempts} attempts")
         return False
 
-    # Note: This is a simplified implementation. The full three-stage movement
-    # should be implemented in subclasses that have access to specific movement methods.
-
-
 class InitializeStartPositionState(SingleUAVStateBase):
     def __init__(self, module_id=1):
         super().__init__(outcomes=['succeeded', 'failed'],
@@ -1295,10 +1176,8 @@ class MoveToValveState(SingleUAVStateBase):
                         input_keys=['start_position'],
                         module_id=module_id)
 
-        # Initialize the insertion optimizer for direct insertion movement
         self.optimizer = InsertionOptimizer()
 
-        # Initialize trajectory generator for smooth waypoint-based movement
         # Note: Will be properly configured with actual valve position in execute()
         self.trajectory_generator = OnlineCircularTrajectoryGenerator(
             valve_center=[3.0, 0.0, 0.57],  # Default valve position, will be updated
@@ -1308,7 +1187,6 @@ class MoveToValveState(SingleUAVStateBase):
             debug=False
         )
 
-        # Enhanced movement parameters for efficient trajectory execution
         self.max_linear_velocity = 0.25  #  提速: 从0.12提升到0.25 m/s
         self.average_linear_velocity = 0.15  #  提速: 从0.08提升到0.15 m/s
         self.max_angular_velocity = 0.02  # � 降速: 从0.04降低到0.02 rad/s for stable yaw control
@@ -1316,22 +1194,11 @@ class MoveToValveState(SingleUAVStateBase):
         self.final_pos_threshold = 0.025  # 2.5cm final positioning accuracy (relaxed from 15mm to 25mm for reliability)
         self.final_yaw_threshold = 0.0175  # 1 deg final yaw accuracy (tightened to meet 1 deg requirement)
 
-        # Position and orientation thresholds
         self.pos_threshold = 0.05
         self.yaw_threshold = 0.05236  # Tightened to 3 deg
 
     def calculate_shortest_yaw_path(self, current_yaw, target_yaw):
-        """
-        Calculate the shortest yaw rotation path to avoid reverse direction rotation
-
-        Args:
-            current_yaw: Current yaw angle in radians
-            target_yaw: Target yaw angle in radians
-
-        Returns:
-            float: Optimized target yaw that follows shortest rotation path
-        """
-        # Calculate the difference
+        """Return the target yaw (rad) on the shortest arc from the current yaw."""
         diff = target_yaw - current_yaw
 
         # Handle angle wrap-around to ensure shortest path
@@ -1340,7 +1207,6 @@ class MoveToValveState(SingleUAVStateBase):
         elif diff < -math.pi:
             diff += 2 * math.pi
 
-        # Return the shortest path target
         optimal_target = current_yaw + diff
 
         rospy.loginfo(f"Shortest yaw path calculation:")
@@ -1352,25 +1218,14 @@ class MoveToValveState(SingleUAVStateBase):
         return optimal_target
 
     def _execute_phase1_yaw_adjustment(self, current_position, target_yaw):
-        """
-        Phase 1: Pure yaw adjustment while maintaining current XYZ position
-
-        Args:
-            current_position: Current UAV position [x, y, z] to maintain
-            target_yaw: Target yaw angle (radians)
-
-        Returns:
-            bool: True if successful, False otherwise
-        """
+        """Turn to the target yaw while holding XYZ."""
         rospy.loginfo("Executing Phase 1: Pure yaw adjustment")
         rospy.loginfo(f"Maintaining position: ({current_position[0]:.3f}, {current_position[1]:.3f}, {current_position[2]:.3f})")
         rospy.loginfo(f"Target yaw: {math.degrees(target_yaw):.1f}deg")
 
-        # Log yaw adjustment
         initial_yaw = self.current_yaw
         rospy.loginfo(f"Phase 1: Adjusting yaw from {math.degrees(initial_yaw):.1f} deg to {math.degrees(target_yaw):.1f} deg")
 
-        # Execute pure yaw rotation using targetMotion
         self.beetle.targetMotion(
             pos=current_position,  # Maintain exact current position
             rot=target_yaw,        # Adjust to target yaw
@@ -1378,7 +1233,6 @@ class MoveToValveState(SingleUAVStateBase):
             angular_vel=None       # Let system determine angular velocity
         )
 
-        # Wait for yaw convergence with appropriate timeout
         yaw_converged = self.wait_for_yaw_convergence(
             target_yaw,
             yaw_thresh=0.0524,  # 3 deg threshold
@@ -1404,16 +1258,7 @@ class MoveToValveState(SingleUAVStateBase):
         return True
 
     def _execute_phase2_xy_movement(self, xy_target, maintain_yaw):
-        """
-        Phase 2: Pure XY movement while maintaining yaw and Z height
-
-        Args:
-            xy_target: Target position [x, y, z] where Z is the height to maintain
-            maintain_yaw: Yaw angle to maintain during movement
-
-        Returns:
-            bool: True if successful, False otherwise
-        """
+        """Move to the XY target at the current height and fixed yaw."""
         rospy.loginfo("Executing Phase 2: Pure XY movement")
         rospy.loginfo(f"Target XY position: ({xy_target[0]:.3f}, {xy_target[1]:.3f})")
         rospy.loginfo(f"Maintaining Z height: {xy_target[2]:.3f}m")
@@ -1424,13 +1269,10 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.logerr("Cannot get current position for Phase 2")
             return False
 
-        # Calculate XY distance for trajectory planning
         xy_distance = np.linalg.norm(np.array(xy_target[:2]) - np.array(current_pos[:2]))
         rospy.loginfo(f"XY movement distance: {xy_distance*1000:.1f}mm")
 
-        # Use polynomial trajectory for smooth XY movement
         if xy_distance > 0.05:  # Only use trajectory if distance > 5cm
-            # Generate XY-only polynomial trajectory
             # Target 50mm spacing between points for smoother motion and reduced overshooting
             target_spacing = 0.05  # 50mm spacing (reduced from 100mm for smoother trajectory)
             num_points = max(6, min(int(xy_distance / target_spacing), 40))  # 6-40 points range (increased for smoothness)
@@ -1446,7 +1288,6 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.logerr("Failed to generate XY trajectory points")
                 return False
 
-            # Execute XY trajectory
             success = self.execute_polynomial_trajectory(trajectory_points)
             if not success:
                 rospy.logerr("XY trajectory execution failed")
@@ -1461,7 +1302,6 @@ class MoveToValveState(SingleUAVStateBase):
                 angular_vel=None
             )
 
-            # Wait for XY convergence
             success = self.wait_for_final_convergence(
                 xy_target, maintain_yaw,
                 pos_thresh=0.03,   # 3cm threshold
@@ -1474,13 +1314,11 @@ class MoveToValveState(SingleUAVStateBase):
                 return False
 
         rospy.loginfo("Phase 2 completed successfully")
-        # Active stabilization after XY movement
         current_pos = self.get_current_position()
         if current_pos is not None:
             target_with_z = (xy_target[0], xy_target[1], current_pos[2])  # Use current Z
             self.active_stabilization_wait(target_with_z, maintain_yaw, 3.0, "system stabilization after XY movement")
 
-            # Check position stability after stabilization
             post_stab_pos = self.get_current_position()
             if post_stab_pos is not None:
                 pos_error = np.linalg.norm(np.array(post_stab_pos[:2]) - np.array(xy_target[:2]))
@@ -1492,16 +1330,7 @@ class MoveToValveState(SingleUAVStateBase):
         return True
 
     def _execute_phase3_z_descent_and_adjustment(self, final_target, final_yaw):
-        """
-        Phase 3: Z descent to insertion height + final angle micro-adjustment
-
-        Args:
-            final_target: Final target position [x, y, z]
-            final_yaw: Final target yaw angle
-
-        Returns:
-            bool: True if successful, False otherwise
-        """
+        """Align yaw and descend to the insertion height."""
         rospy.loginfo("Executing Phase 3: Z descent + final adjustment")
         rospy.loginfo(f"Final target: ({final_target[0]:.3f}, {final_target[1]:.3f}, {final_target[2]:.3f})")
         rospy.loginfo(f"Final yaw: {math.degrees(final_yaw):.1f}deg")
@@ -1536,15 +1365,12 @@ class MoveToValveState(SingleUAVStateBase):
 
             rospy.loginfo(f"Adjusting yaw from {math.degrees(current_yaw):.1f} deg to {math.degrees(intermediate_yaw):.1f} deg")
 
-            # Execute major yaw adjustment using active convergence (like Formation version)
-            #  FIXED: 使用active_position_convergence替代wait_for_final_convergence
-            # 原理: Formation版本的10Hz连续修正机制 vs Single UAV的单次命令
             rospy.loginfo(" Using active convergence with yaw step limiting for controlled rotation speed")
             success = self.active_position_convergence(
                 current_pos, intermediate_yaw,
                 pos_thresh=0.035,  # 35mm tolerance (relaxed to reduce position correction time)
                 yaw_thresh=0.0524, # 3 deg yaw tolerance (looser for major adjustment phase)
-                timeout=20.0,      #  Reduced timeout for faster overall completion
+                timeout=20.0,
                 max_yaw_step=math.radians(3.5)  #  3.5 deg/step ~ 7 deg/s effective speed (accounting for delays)
             )
 
@@ -1553,7 +1379,6 @@ class MoveToValveState(SingleUAVStateBase):
             else:
                 rospy.loginfo("[OK] Phase 3A completed: Major yaw adjustment successful")
 
-            # Stabilization wait after major yaw adjustment
             rospy.loginfo("Waiting 1 second for stabilization after major yaw adjustment")
             rospy.sleep(1.0)
 
@@ -1562,7 +1387,6 @@ class MoveToValveState(SingleUAVStateBase):
         if abs(z_descent) > 0.02 or minor_yaw_needed:  # 2cm Z threshold
             rospy.loginfo("Executing controlled Z descent with fine adjustments")
 
-            # Use controlled stepwise Z descent
             success = self._execute_controlled_z_descent(
                 current_pos, final_target, final_yaw,
                 descent_speed=0.12  #  提速: 从0.05提升到0.12 m/s
@@ -1575,7 +1399,6 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.loginfo("Phase 3 skipped: Already at target position and orientation")
             success = True
 
-        # Final status report
         final_pos = self.beetle.getUavPos()
         final_yaw_actual = self.current_yaw  # Use self.current_yaw maintained by base class
 
@@ -1596,18 +1419,7 @@ class MoveToValveState(SingleUAVStateBase):
         return True
 
     def _execute_controlled_z_descent(self, start_pos, final_target, final_yaw, descent_speed=0.12):
-        """
-        Execute controlled stepwise Z descent with separated yaw and Z control (Scheme 1)
-
-        Args:
-            start_pos: Starting position [x, y, z]
-            final_target: Final target position [x, y, z]
-            final_yaw: Final target yaw angle
-            descent_speed: Descent speed in m/s (default 0.05 m/s)
-
-        Returns:
-            bool: True if successful, False otherwise
-        """
+        """Align yaw before stepping down at descent_speed (m/s) with XY locked."""
         rospy.loginfo(f"=== SEPARATED CONTROL APPROACH (Scheme 1) ===")
         rospy.loginfo(f"Phase 3B-1: Precision yaw adjustment (lock XYZ)")
         rospy.loginfo(f"Phase 3B-2: Pure Z descent (lock XY + yaw)")
@@ -1626,13 +1438,10 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.loginfo(f"Adjusting yaw from {math.degrees(current_yaw):.1f} deg to {math.degrees(final_yaw):.1f} deg")
                 rospy.loginfo("Locking XYZ position during yaw adjustment to prevent drift")
 
-                #  FORMATION-STYLE: Use continuous control with max_yaw_step like Formation version
                 rospy.loginfo(" Using Formation-style continuous yaw control with step limiting")
 
-                # Get current position for locking XYZ
                 current_pos = self.get_current_position()
                 if current_pos is not None:
-                    # Use active_position_convergence with max_yaw_step for controlled rotation speed
                     yaw_converged = self.active_position_convergence(
                         target_pos=current_pos,         # Lock XYZ position
                         target_yaw=final_yaw,           # Target yaw angle
@@ -1650,7 +1459,6 @@ class MoveToValveState(SingleUAVStateBase):
                 else:
                     rospy.loginfo("[OK] Phase 3B-1 completed: Formation-style yaw precision adjustment successful")
 
-                # Active stabilization after yaw adjustment
                 current_pos = self.get_current_position()
                 if current_pos is not None:
                     self.active_stabilization_wait(current_pos, final_yaw, 3.0, "yaw stabilization after Phase 3B-1")
@@ -1660,7 +1468,6 @@ class MoveToValveState(SingleUAVStateBase):
             else:
                 rospy.loginfo("Phase 3B-1 skipped: Yaw already within 1 deg tolerance")
 
-        # Update current position after yaw adjustment
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logwarn("Cannot get updated position, using original start_pos")
@@ -1682,8 +1489,6 @@ class MoveToValveState(SingleUAVStateBase):
                 pos_thresh=0.015, yaw_thresh=0.0175, timeout=8.0
             )
 
-        # Calculate step parameters for controlled Z descent
-        #  OPTIMIZED: 5段式下降，大幅减少累积误差和过冲
         num_steps = 5  # 从3段改为5段：387.5mm ÷ 5 = 77.5mm/步 (更合理)
         step_size = total_z_descent / num_steps  # 平均分配下降距离
 
@@ -1699,12 +1504,10 @@ class MoveToValveState(SingleUAVStateBase):
         previous_z = current_pos[2]  # Track previous Z for step distance calculation
 
         for step in range(num_steps):
-            # Calculate Z descent with fixed step size and safety limits
             if step == num_steps - 1:
                 # Final step: go exactly to final target
                 current_z = final_target[2]
             else:
-                # Calculate planned Z for this step
                 planned_z_descent = step_size * (step + 1)
                 planned_z = current_pos[2] - planned_z_descent
 
@@ -1714,7 +1517,6 @@ class MoveToValveState(SingleUAVStateBase):
             # Additional safety check: limit single step distance (increased for final steps)
             if step > 0:
                 single_step_distance = abs(previous_z - current_z)
-                #  FIXED: Progressive step limit - larger steps allowed for final descent
                 if step == num_steps - 1:
                     max_single_step = 0.300  # 300mm for final step to reach target
                 else:
@@ -1722,7 +1524,6 @@ class MoveToValveState(SingleUAVStateBase):
 
                 if single_step_distance > max_single_step:
                     rospy.logwarn(f"Step {step+1} distance {single_step_distance*1000:.1f}mm exceeds {max_single_step*1000:.1f}mm limit")
-                    # Clamp the step size
                     current_z = previous_z - max_single_step
                     rospy.loginfo(f"Clamped step {step+1} to {max_single_step*1000:.1f}mm descent")
 
@@ -1730,14 +1531,11 @@ class MoveToValveState(SingleUAVStateBase):
             current_x = final_target[0]
             current_y = final_target[1]
 
-            # Step target with locked XY
             step_target = [current_x, current_y, current_z]
 
-            # Calculate step parameters
             is_final_step = (step == num_steps - 1)
             progress = (step + 1) / num_steps  # Progress ratio for threshold calculation
 
-            #  FIXED: Realistic position thresholds for Z descent with some XY drift tolerance
             base_threshold = 0.050  # Relaxed 50mm initial threshold (Z-descent focused)
             final_threshold = 0.025  # 25mm final threshold (relaxed from 15mm to avoid oscillation)
             step_pos_thresh = base_threshold - (base_threshold - final_threshold) * progress
@@ -1749,14 +1547,12 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.loginfo(f"  Z descent: {(current_pos[2] - current_z)*1000:.1f}mm (XY locked)")
             rospy.loginfo(f"  Threshold: pos={step_pos_thresh*1000:.1f}mm, yaw={math.degrees(step_yaw_thresh):.1f} deg")
 
-            #  OPTIMIZED: 5段渐进式速度控制，真机友好
             current_z_speed = z_speeds[step]  # 使用预定义的速度档位
             step_timeout = z_timeouts[step]   # 使用对应的超时时间
 
             step_desc = ['初始下降', '稳定下降', '开始减速', '接近目标', '精确到位'][step]
             rospy.loginfo(f"  Step {step+1}/{num_steps} ({step_desc}): speed={current_z_speed:.3f}m/s, timeout={step_timeout}s")
 
-            # 统一的速度控制：所有步骤都使用相同的控制逻辑
             self.beetle.targetMotion(
                 pos=step_target,
                 rot=final_yaw,      # LOCKED yaw
@@ -1779,7 +1575,6 @@ class MoveToValveState(SingleUAVStateBase):
                     pos_thresh=step_pos_thresh,
                     yaw_thresh=step_yaw_thresh,
                     timeout=step_timeout
-                    # 不使用Z步长控制，保持原有高效性能
                 )
 
             if not step_converged:
@@ -1787,7 +1582,6 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.logerr("Pure Z descent failed - this indicates potential hardware issues")
                 return False
 
-            # Enhanced XY verification after each step
             current_check_pos = self.get_current_position()
             if current_check_pos is not None:
                 xy_error = np.linalg.norm(np.array([current_check_pos[0] - step_target[0],
@@ -1806,7 +1600,6 @@ class MoveToValveState(SingleUAVStateBase):
                         angular_vel=0.0
                     )
 
-                    # Wait for XY correction convergence
                     xy_corrected = self.active_position_convergence(
                         xy_correction_target, final_yaw,
                         pos_thresh=0.015,  # Strict 15mm XY tolerance
@@ -1828,10 +1621,8 @@ class MoveToValveState(SingleUAVStateBase):
                     rospy.loginfo("Waiting 2.0 seconds for enhanced step stabilization...")
                     rospy.sleep(2.0)  # Fallback passive wait
 
-            # Update previous Z position for next step's safety check
             previous_z = current_z
 
-        # === Final precision adjustment ===
         rospy.loginfo("=== Phase 3B-3: Final precision adjustment ===")
         rospy.loginfo("Performing final precision adjustment to exact target position")
         self.beetle.targetMotion(
@@ -1841,7 +1632,6 @@ class MoveToValveState(SingleUAVStateBase):
             angular_vel=None
         )
 
-        # === Final precision adjustment with extended stabilization ===
         rospy.loginfo("=== Phase 3B-3: Final precision adjustment ===")
         rospy.loginfo("Performing final precision adjustment to exact target position")
         self.beetle.targetMotion(
@@ -1851,7 +1641,6 @@ class MoveToValveState(SingleUAVStateBase):
             angular_vel=None
         )
 
-        # Final convergence with strict requirements and Z-step control
         final_success = self.active_position_convergence(
             final_target, final_yaw,
             pos_thresh=0.025,  # Relaxed to 2.5cm to avoid oscillation
@@ -1869,7 +1658,6 @@ class MoveToValveState(SingleUAVStateBase):
         if current_pos is not None:
             self.active_stabilization_wait(final_target, final_yaw, 10.0, "extended XY stabilization for valve insertion")
 
-            # Final precision verification
             final_check_pos = self.get_current_position()
             if final_check_pos is not None:
                 final_xy_error = np.linalg.norm(np.array([final_check_pos[0] - final_target[0],
@@ -1895,19 +1683,8 @@ class MoveToValveState(SingleUAVStateBase):
         return final_success
 
     def calculate_uav_position_for_targets(self, left_target, right_target, target_z):
-        """
-        Calculate UAV position and yaw to achieve specific claw targets
-
-        Args:
-            left_target: (x, y, z) position for left claw
-            right_target: (x, y, z) position for right claw
-            target_z: Target Z height for claws
-
-        Returns:
-            tuple: (uav_position, uav_yaw) or (None, None) if calculation fails
-        """
+        """Return (UAV position, yaw) for the two claw targets, or (None, None) on failure."""
         try:
-            # Calculate dual-fang center position (midpoint between claws)
             dual_fang_center_x = (left_target[0] + right_target[0]) / 2
             dual_fang_center_y = (left_target[1] + right_target[1]) / 2
             dual_fang_center_z = target_z
@@ -1923,7 +1700,6 @@ class MoveToValveState(SingleUAVStateBase):
             while uav_yaw < 0:
                 uav_yaw += 2*math.pi
 
-            # Calculate UAV position from dual-fang center
             # UAV should be BEHIND the dual-fang center by the offset distance
             uav_x = dual_fang_center_x - self.optimizer.dual_fang_center_offset * math.cos(uav_yaw)
             uav_y = dual_fang_center_y - self.optimizer.dual_fang_center_offset * math.sin(uav_yaw)
@@ -1957,7 +1733,6 @@ class MoveToValveState(SingleUAVStateBase):
 
         current_yaw = self.current_yaw
 
-        # Calculate total distance and trajectory time
         total_distance = np.linalg.norm(np.array(target_pos) - np.array(start_pos))
         yaw_change = abs(self.normalize_angle(target_yaw - current_yaw))
 
@@ -1965,7 +1740,6 @@ class MoveToValveState(SingleUAVStateBase):
         time_for_distance = total_distance / self.average_linear_velocity  # Time for 0.1 m/s average
         time_for_rotation = yaw_change / self.max_angular_velocity         # Time for rotation
 
-        # Calculate optimal trajectory duration
         trajectory_duration = max(
             time_for_distance,  # Time based on target average velocity
             time_for_rotation,  # Time based on angular motion
@@ -1981,13 +1755,11 @@ class MoveToValveState(SingleUAVStateBase):
         rospy.loginfo(f"Trajectory parameters: distance={total_distance:.3f}m, angle_change={math.degrees(yaw_change):.1f} deg")
         rospy.loginfo(f"Estimated_time={trajectory_duration:.1f}s, avg_velocity={actual_avg_velocity:.3f}m/s")
 
-        # Create polynomial trajectories for each axis
         traj_x = PolynomialTrajectory(duration=trajectory_duration)
         traj_y = PolynomialTrajectory(duration=trajectory_duration)
         traj_z = PolynomialTrajectory(duration=trajectory_duration)
         traj_yaw = PolynomialTrajectory(duration=trajectory_duration)
 
-        # Compute coefficients for each axis and set ALL required attributes
         traj_x.is_scalar = True
         traj_x.coeffs_scalar = traj_x.compute_coefficients(start_pos[0], target_pos[0])
         traj_x.start_value = start_pos[0]  # Required for boundary checking
@@ -2012,12 +1784,9 @@ class MoveToValveState(SingleUAVStateBase):
 
         trajectory_points = []
 
-        # Generate trajectory points
         for i in range(num_points + 1):  # +1 to include final target
-            # Calculate elapsed time for this point
             elapsed_time = (i / num_points) * trajectory_duration
 
-            # Get position from polynomial trajectories using elapsed time
             pos_x = traj_x.evaluate_at_time(elapsed_time)
             pos_y = traj_y.evaluate_at_time(elapsed_time)
             pos_z = traj_z.evaluate_at_time(elapsed_time)
@@ -2027,12 +1796,9 @@ class MoveToValveState(SingleUAVStateBase):
             # Velocity = dp/dt = (dp/dtau) * (dtau/dt) = (dp/dtau) / duration
             normalized_time = elapsed_time / trajectory_duration
 
-            # Boundary check for velocity calculation
             if normalized_time <= 0 or normalized_time >= 1:
                 vel_x = vel_y = vel_z = 0.0  # Zero velocity at boundaries
             else:
-                # Polynomial derivative coefficients [5*a5, 4*a4, 3*a3, 2*a2, 1*a1, 0*a0]
-                # Then divide by duration to get actual velocity
                 T_vel = np.array([5*normalized_time**4, 4*normalized_time**3, 3*normalized_time**2,
                                  2*normalized_time, 1, 0]) / trajectory_duration
 
@@ -2049,19 +1815,15 @@ class MoveToValveState(SingleUAVStateBase):
             else:  # Middle 70%: maintain 100% speed
                 velocity_factor = 1.0
 
-            # Apply velocity profile to calculated velocity
             vel_x *= velocity_factor
             vel_y *= velocity_factor
             vel_z *= velocity_factor
 
-            # Construct trajectory point
             pos = [pos_x, pos_y, pos_z]
             velocity = [vel_x, vel_y, vel_z]
 
-            # Calculate velocity magnitude and enforce limits
             vel_magnitude = np.linalg.norm(velocity)
             if vel_magnitude > self.max_linear_velocity:
-                # Scale down velocity to respect limits
                 scale_factor = self.max_linear_velocity / vel_magnitude
                 velocity = [v * scale_factor for v in velocity]
                 vel_magnitude = self.max_linear_velocity
@@ -2084,7 +1846,6 @@ class MoveToValveState(SingleUAVStateBase):
 
         current_yaw = self.current_yaw
 
-        # Calculate total distance and trajectory time with target average speed
         total_distance = np.linalg.norm(np.array(target_pos) - np.array(start_pos))
         yaw_change = abs(self.normalize_angle(target_yaw - current_yaw))
 
@@ -2092,7 +1853,6 @@ class MoveToValveState(SingleUAVStateBase):
         time_for_distance = total_distance / self.average_linear_velocity  # Time for 0.1 m/s average
         time_for_rotation = yaw_change / self.max_angular_velocity         # Time for rotation
 
-        # Enhanced trajectory timing with longer minimum time for ultra-smooth motion
         trajectory_time = max(
             time_for_distance,  # Time based on target average velocity
             time_for_rotation,  # Time based on angular motion
@@ -2112,39 +1872,29 @@ class MoveToValveState(SingleUAVStateBase):
 
         # Generate waypoints with S-curve velocity profile for smoothness
         for i in range(num_waypoints + 1):  # +1 to include final target
-            # S-curve interpolation parameter (0 to 1)
             t = i / num_waypoints
 
-            # Apply S-curve (sigmoid-like) for smooth acceleration/deceleration
             # This creates smooth start and end with constant velocity in middle
             if t <= 0.5:
-                # Acceleration phase: t^2 profile
                 s = 2 * t * t
             else:
-                # Deceleration phase: 1 - 2*(1-t)^2 profile
                 s = 1 - 2 * (1 - t) * (1 - t)
 
-            # Clamp s to [0, 1]
             s = max(0.0, min(1.0, s))
 
-            # Interpolate position using S-curve
             interp_pos = [
                 start_pos[0] + s * (target_pos[0] - start_pos[0]),
                 start_pos[1] + s * (target_pos[1] - start_pos[1]),
                 start_pos[2] + s * (target_pos[2] - start_pos[2])
             ]
 
-            # Interpolate yaw with smooth transition
             yaw_diff = self.normalize_angle(target_yaw - current_yaw)
             interp_yaw = current_yaw + s * yaw_diff
 
-            # Calculate velocity for smooth motion
             if i == 0:
-                # Start with zero velocity
                 velocity = [0.0, 0.0, 0.0]
                 angular_velocity = 0.0
             elif i == num_waypoints:
-                # End with zero velocity
                 velocity = [0.0, 0.0, 0.0]
                 angular_velocity = 0.0
             else:
@@ -2161,16 +1911,13 @@ class MoveToValveState(SingleUAVStateBase):
                     else:
                         vel_scale = 4 * (1 - t)  # Derivative of 1 - 2*(1-t)^2
 
-                    # Conservative velocity calculation for ultra-smooth motion
                     # Use average velocity as base, not maximum velocity
                     base_velocity = min(self.average_linear_velocity, direction_norm / trajectory_time)
                     vel_magnitude = base_velocity * vel_scale * 0.8  # Additional 0.8 safety factor
 
-                    # Cap at maximum velocity as absolute limit
                     vel_magnitude = min(vel_magnitude, self.max_linear_velocity)
                     velocity = (direction_unit * vel_magnitude).tolist()
 
-                    # Conservative angular velocity calculation
                     base_angular_velocity = yaw_diff / trajectory_time
                     angular_velocity = base_angular_velocity * vel_scale * 0.8  # Same safety factor
                     angular_velocity = min(abs(angular_velocity), self.max_angular_velocity) * (1 if angular_velocity >= 0 else -1)
@@ -2234,7 +1981,6 @@ class MoveToValveState(SingleUAVStateBase):
             # The actual convergence will be checked in wait_for_trajectory_convergence
             rospy.loginfo(f"Trajectory point {i+1} command sent successfully")
 
-            # Dynamic convergence checking based on trajectory point
             if is_final_point:
                 # Strict convergence for final point only
                 pos_thresh = self.final_pos_threshold  # 15mm
@@ -2243,7 +1989,6 @@ class MoveToValveState(SingleUAVStateBase):
 
                 rospy.loginfo(f"Final point convergence check: pos_thresh={pos_thresh*1000:.1f}mm, yaw_thresh={math.degrees(yaw_thresh):.1f}deg")
 
-                # Use active convergence (dragon-style) instead of passive waiting
                 converged = self.active_position_convergence(
                     target_pos, target_yaw, pos_thresh, yaw_thresh, timeout
                 )
@@ -2255,7 +2000,6 @@ class MoveToValveState(SingleUAVStateBase):
                 point_time = rospy.get_time() - point_start_time
                 rospy.loginfo(f"Final trajectory point completed, duration: {point_time:.2f}s")
             else:
-                #  方案A：区分轨迹跟随模式和精度收敛模式
                 is_final_precision_point = (i >= len(trajectory_points) - 2)  # 最后2个点使用精度模式
 
                 if is_final_precision_point:
@@ -2271,7 +2015,6 @@ class MoveToValveState(SingleUAVStateBase):
                     intermediate_timeout = 3.0      #  3秒快速超时
                     rospy.loginfo(f"轨迹跟随模式 (点 {i+1}): pos_thresh={intermediate_pos_thresh*1000:.1f}mm (快速通过)")
 
-                # 执行收敛检查
                 converged = self.active_position_convergence(
                     target_pos, target_yaw,
                     pos_thresh=intermediate_pos_thresh,
@@ -2287,10 +2030,8 @@ class MoveToValveState(SingleUAVStateBase):
                     current_point_pos = target_pos
                     next_point_pos = next_point[0]  # next position
 
-                    # Calculate distance to next point
                     point_distance = np.linalg.norm(np.array(next_point_pos) - np.array(current_point_pos))
 
-                    # Calculate required time based on actual velocity from trajectory point
                     current_vel_magnitude = vel_magnitude
                     if current_vel_magnitude > 0.001:
                         required_time = point_distance / current_vel_magnitude
@@ -2351,7 +2092,6 @@ class MoveToValveState(SingleUAVStateBase):
         rospy.loginfo(f"Thresholds: pos={pos_thresh*1000:.1f}mm, yaw={math.degrees(yaw_thresh):.1f} deg, consecutive={required_consecutive}")
 
         while rospy.get_time() - start_time < timeout:
-            # Get current position and yaw
             current_pos = self.beetle.getUavPos()
             if current_pos is None:
                 rospy.sleep(0.1)
@@ -2362,11 +2102,9 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.sleep(0.1)
                 continue
 
-            # Calculate errors
             pos_error = np.linalg.norm(np.array(current_pos) - np.array(target_pos))
             yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
-            # Check convergence
             position_ok = pos_error < pos_thresh
             yaw_ok = yaw_error < yaw_thresh
 
@@ -2379,14 +2117,12 @@ class MoveToValveState(SingleUAVStateBase):
             else:
                 consecutive_good_readings = 0
 
-                #  FORMATION-STYLE: Apply max_yaw_step limitation like Formation version
                 command_yaw = target_yaw
                 if max_yaw_step is not None and max_yaw_step > 0.0:
                     yaw_delta = self.normalize_angle(target_yaw - current_yaw)
                     if abs(yaw_delta) > max_yaw_step:
                         yaw_delta = math.copysign(max_yaw_step, yaw_delta)
                         command_yaw = self.normalize_angle(current_yaw + yaw_delta)
-                        # Log yaw step limiting occasionally for verification
                         elapsed = rospy.get_time() - start_time
                         if int(elapsed * 5.0) % 20 == 0:  # Every 4 seconds
                             rospy.loginfo(f"[YawLimit] Step limited to {math.degrees(yaw_delta):.1f} deg "
@@ -2399,25 +2135,19 @@ class MoveToValveState(SingleUAVStateBase):
                     if abs(z_delta) > max_z_step:
                         z_delta = math.copysign(max_z_step, z_delta)
                         command_pos[2] = current_pos[2] + z_delta
-                        # Z步长限制日志
                         elapsed = rospy.get_time() - start_time
                         if int(elapsed * 5.0) % 20 == 0:  # Every 4 seconds
                             rospy.loginfo(f"[ZLimit] Step limited to {z_delta*1000:.1f}mm "
                                         f"(remaining {abs(target_pos[2] - current_pos[2])*1000:.1f}mm)")
 
-                #  FIXED: 添加角速度和线性速度限制，像Formation版本一样平滑
                 max_angular_vel = 0.05  # 0.05 rad/s ~ 2.9 deg/s，更保守的角速度限制
                 max_linear_vel = 0.08   # 0.08 m/s，降低线性速度避免position drift
 
-                # 计算基于实际command_yaw的角速度
                 actual_yaw_error = abs(self.normalize_angle(command_yaw - current_yaw))
                 smooth_angular_vel = min(actual_yaw_error / 1.5, max_angular_vel) if actual_yaw_error > 0.005 else 0.0
 
-                #  FIXED: 计算平滑的线性速度，确保返回正确的格式
                 if pos_error > 0.02:
-                    # 计算标量速度值
                     speed_magnitude = min(pos_error / 2.0, max_linear_vel)
-                    # 计算方向向量（从当前位置指向目标位置）
                     direction = np.array(target_pos) - np.array(current_pos)
                     direction_norm = np.linalg.norm(direction)
                     if direction_norm > 0.001:  # 避免除零
@@ -2430,7 +2160,6 @@ class MoveToValveState(SingleUAVStateBase):
                 else:
                     smooth_linear_vel = None
 
-                # DRAGON-STYLE: 发送带yaw和Z步长限制的目标位置命令
                 self.beetle.targetMotion(
                     pos=command_pos,  # 使用步长限制后的位置
                     rot=command_yaw,  # 使用步长限制后的yaw
@@ -2438,7 +2167,6 @@ class MoveToValveState(SingleUAVStateBase):
                     angular_vel=smooth_angular_vel  # 平滑角速度，避免"一步到位"
                 )
 
-                # Log progress every 2 seconds
                 elapsed = rospy.get_time() - start_time
                 if int(elapsed * 0.5) % 1 == 0:  # Every 2 seconds
                     rospy.loginfo(f"Active convergence progress: pos_err={pos_error*1000:.1f}mm, "
@@ -2446,7 +2174,6 @@ class MoveToValveState(SingleUAVStateBase):
 
             rospy.sleep(0.1)  # 10Hz rate for active correction
 
-        # Final error report
         current_pos = self.beetle.getUavPos()
         current_yaw = self.current_yaw
         if current_pos is not None and current_yaw is not None:
@@ -2478,7 +2205,6 @@ class MoveToValveState(SingleUAVStateBase):
 
             current_yaw = self.current_yaw
 
-            # Check position convergence
             pos_error = np.linalg.norm(np.array(current_pos) - np.array(target_pos))
             yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
@@ -2499,7 +2225,6 @@ class MoveToValveState(SingleUAVStateBase):
 
             rospy.sleep(0.1)  # 10Hz check rate
 
-        # Final error report
         current_pos = self.beetle.getUavPos()
         current_yaw = self.current_yaw
         if current_pos is not None:
@@ -2529,7 +2254,6 @@ class MoveToValveState(SingleUAVStateBase):
         rospy.loginfo(f"Waiting for yaw convergence - target={math.degrees(target_yaw):.1f} deg, thresh={math.degrees(yaw_thresh):.1f} deg")
 
         while not rospy.is_shutdown():
-            # Check timeout
             if rospy.get_time() - start_time > timeout:
                 rospy.logwarn(f"Yaw convergence timeout after {timeout}s")
                 return False
@@ -2544,11 +2268,9 @@ class MoveToValveState(SingleUAVStateBase):
             # Calculate yaw error (handle wrap-around)
             yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
-            # Progress logging every 10th iteration (approximately every second)
             if int((rospy.get_time() - start_time) * 10) % 10 == 0:
                 rospy.loginfo(f"Yaw convergence: current={math.degrees(current_yaw):.1f} deg, target={math.degrees(target_yaw):.1f} deg, error={math.degrees(yaw_error):.1f} deg")
 
-            # Check convergence
             if yaw_error < yaw_thresh:
                 consecutive_good_readings += 1
                 if consecutive_good_readings >= required_consecutive:
@@ -2557,7 +2279,6 @@ class MoveToValveState(SingleUAVStateBase):
             else:
                 consecutive_good_readings = 0
 
-            # Log progress every 2 seconds
             elapsed = rospy.get_time() - start_time
             if int(elapsed) % 2 == 0 and elapsed > 0:
                 rospy.loginfo_throttle(2, f"Yaw convergence progress: error={math.degrees(yaw_error):.2f} deg, time={elapsed:.1f}s")
@@ -2586,12 +2307,10 @@ class MoveToValveState(SingleUAVStateBase):
         required_consecutive = 8  # Increased to 8 consecutive readings for final convergence
 
         while not rospy.is_shutdown():
-            # Check timeout
             if rospy.get_time() - start_time > timeout:
                 rospy.logwarn(f"Final convergence timeout after {timeout}s")
                 return False
 
-            # Get current state
             current_pos = self.beetle.getUavPos()
             current_yaw = self.current_yaw  # Use self.current_yaw maintained by base class
 
@@ -2599,11 +2318,9 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.sleep(0.05)
                 continue
 
-            # Calculate errors
             pos_error = np.linalg.norm(np.array(current_pos) - target_pos)
             yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
-            # Check convergence
             if pos_error < pos_thresh and yaw_error < yaw_thresh:
                 consecutive_good_readings += 1
                 if consecutive_good_readings >= required_consecutive:
@@ -2612,7 +2329,6 @@ class MoveToValveState(SingleUAVStateBase):
             else:
                 consecutive_good_readings = 0
 
-            # Log progress every 1 second for final convergence
             elapsed = rospy.get_time() - start_time
             if int(elapsed) % 1 == 0:
                 rospy.loginfo_throttle(1, f"Final convergence progress: pos_err={pos_error*1000:.1f}mm, yaw_err={math.degrees(yaw_error):.2f} deg")
@@ -2659,7 +2375,6 @@ class MoveToValveState(SingleUAVStateBase):
                 rospy.logerr(f"Failed to execute waypoint {i+1}")
                 return False
 
-            # Enhanced convergence checking with different thresholds for intermediate vs final waypoints
             if is_final_waypoint:
                 # Stricter convergence for final waypoint
                 pos_thresh = self.final_pos_threshold  # 2.5cm
@@ -2671,7 +2386,6 @@ class MoveToValveState(SingleUAVStateBase):
                 yaw_thresh = 0.0873  # 5 deg (more relaxed)
                 timeout = 12.0   # Longer timeout for intermediate waypoints (increased for slow motion)
 
-            # Wait for convergence with timeout
             converged = self.wait_for_waypoint_convergence(
                 target_pos, target_yaw, pos_thresh, yaw_thresh, timeout
             )
@@ -2708,7 +2422,6 @@ class MoveToValveState(SingleUAVStateBase):
 
             current_yaw = self.current_yaw
 
-            # Check position convergence
             pos_error = np.linalg.norm(np.array(current_pos) - np.array(target_pos))
             yaw_error = abs(self.normalize_angle(target_yaw - current_yaw))
 
@@ -2717,7 +2430,6 @@ class MoveToValveState(SingleUAVStateBase):
 
             rospy.sleep(0.05)  # 20Hz checking rate
 
-        # Log final errors if timeout
         current_pos = self.beetle.getUavPos()
         if current_pos is not None:
             pos_error = np.linalg.norm(np.array(current_pos) - np.array(target_pos))
@@ -2725,8 +2437,6 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.logwarn(f"Waypoint收敛超时: pos_error={pos_error*1000:.1f}mm, yaw_error={math.degrees(yaw_error):.1f} deg")
 
         return False
-
-    # Removed duplicate incorrect implementation - using the correct three-stage method below
 
     def execute(self, userdata):
         rospy.loginfo("=== THREE-PHASE VALVE APPROACH STRATEGY ===")
@@ -2737,7 +2447,6 @@ class MoveToValveState(SingleUAVStateBase):
         if not self.wait_for_positions():
             return 'failed'
 
-        # Get valve position and current position
         valve_x, valve_y, valve_z = self.valve_pos
         current_pos = self.beetle.getUavPos()
 
@@ -2745,7 +2454,6 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.logerr("Cannot get current UAV position")
             return 'failed'
 
-        # Calculate Phase 1 insertion position using optimizer
         result = self.optimizer.calculate_same_side_insertion_strategy(
             valve_pos=[valve_x, valve_y, valve_z],
             valve_yaw=self.valve_yaw,  # Use actual valve yaw angle
@@ -2756,7 +2464,6 @@ class MoveToValveState(SingleUAVStateBase):
             rospy.logerr(f"Failed to calculate insertion strategy: Strategy not feasible")
             return 'failed'
 
-        # Get final target positions from same-side strategy
         safe_uav_position = result['safe_uav_position']
         final_insertion_yaw = result['safe_uav_yaw']  # This is for Phase 3
 
@@ -2778,13 +2485,11 @@ class MoveToValveState(SingleUAVStateBase):
         optimal_handle_yaw = self.calculate_shortest_yaw_path(self.current_yaw, valve_handle_yaw)
         handle_yaw_change = optimal_handle_yaw - self.current_yaw
 
-        # ===== PHASE 1: YAW ADJUSTMENT TO VALVE HANDLE =====
         rospy.loginfo("=== Phase 1: Yaw adjustment to valve handle alignment ===")
         rospy.loginfo(f"Adjusting yaw from {math.degrees(self.current_yaw):.1f}deg to {math.degrees(optimal_handle_yaw):.1f}deg")
         rospy.loginfo(f"Handle yaw change: {math.degrees(handle_yaw_change):.1f}deg (shortest path)")
         rospy.loginfo("Maintaining current XYZ position during yaw adjustment")
 
-        # Execute pure yaw adjustment to valve handle angle
         success = self._execute_phase1_yaw_adjustment(current_pos, optimal_handle_yaw)
         if not success:
             rospy.logerr("Phase 1 failed: Valve handle yaw alignment unsuccessful")
@@ -2792,7 +2497,6 @@ class MoveToValveState(SingleUAVStateBase):
 
         rospy.loginfo("Phase 1 completed: Successfully adjusted to target yaw")
 
-        # ===== PHASE 2: XY MOVEMENT ONLY =====
         rospy.loginfo("=== Phase 2: XY movement to target position ===")
         rospy.loginfo("Maintaining valve handle yaw alignment and current Z height")
         rospy.loginfo(f"Moving XY from ({current_pos[0]:.3f}, {current_pos[1]:.3f}) to ({safe_uav_position[0]:.3f}, {safe_uav_position[1]:.3f})")
@@ -2813,17 +2517,14 @@ class MoveToValveState(SingleUAVStateBase):
 
         rospy.loginfo("Phase 2 completed: Successfully moved to target XY position")
 
-        # ===== PHASE 3: Z DESCENT + FINAL INSERTION ANGLE ADJUSTMENT =====
         rospy.loginfo("=== Phase 3: Z descent + final insertion angle adjustment ===")
         rospy.loginfo(f"Adjusting yaw to insertion angle: {math.degrees(final_insertion_yaw):.1f}deg")
 
-        # Get position after phase 2
         phase2_pos = self.beetle.getUavPos()
         if phase2_pos is None:
             rospy.logerr("Cannot get position after phase 2")
             return 'failed'
 
-        # Calculate optimal insertion yaw path
         optimal_insertion_yaw = self.calculate_shortest_yaw_path(self.current_yaw, final_insertion_yaw)
         insertion_yaw_change = optimal_insertion_yaw - self.current_yaw
         rospy.loginfo(f"Insertion yaw change: {math.degrees(insertion_yaw_change):.1f}deg")
@@ -2870,14 +2571,7 @@ class DescendAndContactState(SingleUAVStateBase):
         self.circumferential_offset = 0.005
 
     def execute(self, userdata):
-        """
-        优化的Contact模式 - 跳过重复插入逻辑:
-
-        注意: MoveToValveState的Phase 3B已经完成了精确定位和Z下降
-        因此这里跳过阶段1的重复插入，直接进入阶段2的圆周接触运动
-
-        阶段2: 圆周接触运动 - 使用在线轨迹生成器进行'自转+公转'圆周运动
-        """
+        """从已完成插入的位姿沿阀门圆周搜索接触。"""
         rospy.loginfo("=== 阀门接触（优化模式 - 跳过重复插入） ===")
         rospy.loginfo("注意：Phase 3B已完成精确定位，直接进入圆周接触运动")
 
@@ -3074,7 +2768,6 @@ class DescendAndContactState(SingleUAVStateBase):
                     rospy.loginfo_throttle(2.0, f"检测到接触力: {force_magnitude:.2f}N "
                                                 f"(阈值: {contact_force_threshold:.2f}N)")
 
-            # 调试信息
             if current_time - start_time > 1.0:  # 1秒后开始输出调试信息
                 rospy.loginfo_throttle(2.0,
                     f"圆周接触: 半径={state_info['current_radius']*1000:.1f}mm, "
@@ -3149,18 +2842,15 @@ class DescendAndContactState(SingleUAVStateBase):
         """
         rospy.loginfo("--- Step 1: Determining optimal dual-fang contact strategy using InsertionOptimizer ---")
 
-        # Get current UAV and valve positions
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logerr("Cannot get current UAV position")
             return None
 
-        # Use InsertionOptimizer to calculate dual-fang strategy
         if not self.optimizer:
             rospy.logerr("Optimizer not initialized")
             return None
 
-        # Call the new dual-fang strategy method
         strategy = self.optimizer.calculate_dual_fang_clockwise_strategy(
             uav_pos=current_pos,
             valve_pos=self.valve_pos,
@@ -3171,10 +2861,8 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.logerr("Failed to calculate dual-fang strategy")
             return None
 
-        # Store strategy for use in insertion phase
         self.current_insertion_params = strategy
 
-        # Handle different strategy types
         if strategy.get('strategy') == 'two_phase_safe_insertion':
             # For two-phase strategy, calculate dual-fang center from phase 2 targets
             phase2_left = strategy['phase2_left_final']
@@ -3190,7 +2878,6 @@ class DescendAndContactState(SingleUAVStateBase):
             claw_vector_y = phase2_right[1] - phase2_left[1]
             optimal_uav_yaw = math.atan2(claw_vector_y, claw_vector_x) - math.pi/2
 
-            # Normalize yaw
             while optimal_uav_yaw >= 2*math.pi:
                 optimal_uav_yaw -= 2*math.pi
             while optimal_uav_yaw < 0:
@@ -3225,7 +2912,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Safety margin: {same_side_result.get('margin', 0)*1000:.1f}mm")
             rospy.loginfo(f"Two-phase approach: Safe insertion -> Final contact")
         else:
-            # Legacy strategy information
             rospy.loginfo(f"Left claw -> {strategy.get('left_gap', 'N/A')} at {math.degrees(strategy.get('left_gap_angle', 0)):.0f} deg")
             rospy.loginfo(f"Right claw -> {strategy.get('right_gap', 'N/A')} at {math.degrees(strategy.get('right_gap_angle', 0)):.0f} deg")
             rospy.loginfo(f"Best approach: {strategy.get('best_approach_name', 'N/A')}")
@@ -3245,7 +2931,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.logerr("No contact point provided for insertion")
             return False
 
-        # Use dual-fang strategy from step 1
         if not hasattr(self, 'current_insertion_params'):
             rospy.logerr("No dual-fang insertion parameters available from step 1")
             return False
@@ -3257,7 +2942,6 @@ class DescendAndContactState(SingleUAVStateBase):
         if strategy_type not in ['dual_fang_clockwise', 'two_phase_safe_insertion']:
             rospy.logwarn(f"Unexpected strategy type: {strategy_type}, proceeding anyway")
 
-        # Execute dual-fang insertion
         success = self.execute_dual_fang_insertion(params)
 
         if success:
@@ -3278,16 +2962,12 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo("--- Step 3: Moving along valve circumference to contact point ---")
         rospy.loginfo("APPLYING 10mm optimal contact distance constraint for 150mm claw separation (maximizing insertion success rate)")
 
-        # Get current position after insertion
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logerr("Cannot get current position for circumferential movement")
             return False
 
-        # CRITICAL: Apply 10mm optimal contact distance constraint (UNIFIED with insertion_optimizer.py)
-        # For 150mm claw separation, left/right claws need to be optimally positioned from valve center
-        # MODIFICATION: Updated from 35mm to 10mm to match insertion_optimizer.py min_end_effector_to_valve_center_distance
-        # This provides geometric constraint consistency and maximizes insertion success rate
+        # Use the insertion optimizer's contact clearance for the 150 mm claw separation.
         OPTIMAL_CONTACT_DISTANCE = 0.010  # 10mm (UNIFIED CONSTRAINT with insertion_optimizer.py)
 
         valve_center_x, valve_center_y = self.valve_pos[0], self.valve_pos[1]
@@ -3300,11 +2980,9 @@ class DescendAndContactState(SingleUAVStateBase):
         contact_direction_magnitude = math.sqrt(contact_direction_x**2 + contact_direction_y**2)
 
         if contact_direction_magnitude > 0.001:  # Avoid division by zero
-            # Normalize direction and apply optimal distance
             normalized_x = contact_direction_x / contact_direction_magnitude
             normalized_y = contact_direction_y / contact_direction_magnitude
 
-            # Calculate optimal contact position
             optimal_contact_x = valve_center_x + OPTIMAL_CONTACT_DISTANCE * normalized_x
             optimal_contact_y = valve_center_y + OPTIMAL_CONTACT_DISTANCE * normalized_y
             optimal_contact_z = target_z  # Keep same Z height
@@ -3316,11 +2994,9 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Original contact point: ({target_x:.3f}, {target_y:.3f}) - distance: {contact_direction_magnitude*1000:.1f}mm")
         rospy.loginfo(f"Optimal contact point: ({optimal_contact_x:.3f}, {optimal_contact_y:.3f}) - distance: {OPTIMAL_CONTACT_DISTANCE*1000:.1f}mm (更严格碰撞预防)")
 
-        # Calculate current dual-fang center position using optimizer
         end_effector_x = current_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
         end_effector_y = current_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
 
-        # Check distance to optimal contact point
         distance_to_optimal_contact = math.sqrt(
             (end_effector_x - optimal_contact_x)**2 +
             (end_effector_y - optimal_contact_y)**2
@@ -3329,7 +3005,6 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Current dual-fang position: ({end_effector_x:.3f}, {end_effector_y:.3f})")
         rospy.loginfo(f"Distance to optimal contact: {distance_to_optimal_contact*1000:.1f}mm")
 
-        # Check if we need to move to optimal contact position
         CONTACT_TOLERANCE = 0.015  # 15mm tolerance
         if distance_to_optimal_contact < CONTACT_TOLERANCE:
             rospy.loginfo("[OK] Already positioned at 55mm optimal contact point - circumferential movement complete")
@@ -3338,7 +3013,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Need to move {distance_to_optimal_contact*1000:.1f}mm to optimal contact position")
             rospy.loginfo("Executing circumferential movement to 55mm optimal contact point...")
 
-            # Calculate target UAV position for optimal contact using optimizer
             # Reverse calculate UAV position from optimal dual-fang center position
             target_uav_x = optimal_contact_x - self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
             target_uav_y = optimal_contact_y - self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
@@ -3348,7 +3022,6 @@ class DescendAndContactState(SingleUAVStateBase):
 
             rospy.loginfo(f"Target UAV position for optimal contact: ({target_uav_x:.3f}, {target_uav_y:.3f}, {target_uav_z:.3f})")
 
-            # Execute careful movement to optimal contact position
             movement_success = self.motion_controller.execute_smooth_trajectory_with_yaw(
                 start_pos=current_pos,
                 target_pos=target_uav_pos,
@@ -3362,13 +3035,11 @@ class DescendAndContactState(SingleUAVStateBase):
                 rospy.logerr("Failed to move to optimal contact position")
                 return False
 
-            # Verify final position
             final_pos = self.get_current_position()
             if final_pos is None:
                 rospy.logerr("Cannot verify final position after circumferential movement")
                 return False
 
-            # Calculate final end-effector position using optimizer
             final_end_effector_x = final_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
             final_end_effector_y = final_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
 
@@ -3395,22 +3066,18 @@ class DescendAndContactState(SingleUAVStateBase):
         """
         rospy.loginfo("--- Step 4: Preparing for valve rotation ---")
 
-        # Verify final position and orientation
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logerr("Cannot verify position for rotation preparation")
             return False
 
-        # Calculate final dual-fang center position using optimizer
         end_effector_x = current_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
         end_effector_y = current_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
         end_effector_z = current_pos[2] + self.optimizer.end_effector_offset_z
 
-        # Verify position relative to valve
         valve_center_x, valve_center_y = self.valve_pos[0], self.valve_pos[1]
         distance_to_center = math.sqrt((end_effector_x - valve_center_x)**2 + (end_effector_y - valve_center_y)**2)
 
-        # Verify rotation readiness
         rotation_direction_str = 'clockwise' if self.rotation_direction == 1 else 'counter-clockwise'
 
         rospy.loginfo("=== VALVE ROTATION PREPARATION COMPLETE ===")
@@ -3423,29 +3090,19 @@ class DescendAndContactState(SingleUAVStateBase):
         return True
 
     def prepare_for_valve_rotation_at_insertion_point(self):
-        """
-        NEW: Prepare for valve rotation at current insertion point
-
-        Strategy: Instead of moving to "optimal contact point", begin rotation trajectory
-        at current insertion position and detect contact through valve yaw change.
-
-        This eliminates the problematic circumferential movement that was failing.
-        """
+        """Start rotation at the measured insertion pose and use valve yaw to detect contact."""
         rospy.loginfo("--- NEW: Preparing for valve rotation at insertion point ---")
         rospy.loginfo("Strategy: Begin rotation trajectory and detect contact via valve yaw change")
 
-        # Verify current position after insertion
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logerr("Cannot verify position for rotation preparation")
             return False
 
-        # Calculate current dual-fang center position using optimizer
         end_effector_x = current_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
         end_effector_y = current_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
         end_effector_z = current_pos[2] + self.optimizer.end_effector_offset_z
 
-        # Verify position relative to valve
         valve_center_x, valve_center_y = self.valve_pos[0], self.valve_pos[1]
         distance_to_center = math.sqrt((end_effector_x - valve_center_x)**2 + (end_effector_y - valve_center_y)**2)
 
@@ -3460,7 +3117,6 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Contact detection threshold: {math.degrees(self.valve_yaw_change_threshold):.1f} deg")
         rospy.loginfo("Ready to begin 'rotation + revolution' trajectory around valve center")
 
-        # Set rotation readiness flag
         rotation_direction_str = 'clockwise' if self.rotation_direction == 1 else 'counter-clockwise'
         rospy.loginfo(f"Rotation direction: {rotation_direction_str}")
         rospy.loginfo("Contact strategy: Monitor valve yaw change during trajectory execution")
@@ -3494,7 +3150,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.logerr("No UAV position available")
             return False
 
-        # Check strategy type and execute accordingly
         strategy_type = params.get('strategy', 'legacy')
 
         if strategy_type == 'two_phase_safe_insertion':
@@ -3505,19 +3160,7 @@ class DescendAndContactState(SingleUAVStateBase):
             return self.execute_legacy_insertion(params)
 
     def execute_two_phase_insertion(self, params):
-        """
-        Execute two-phase safe insertion strategy:
-        Phase 1: Insert to gap centers (safe radius 68.75mm)
-        Phase 2: Radial approach to final contact points (inner rim 100mm)
-
-        This implements the user's verified same-side strategy with safety.
-
-        Args:
-            params: Two-phase insertion parameters from optimizer
-
-        Returns:
-            bool: Success status
-        """
+        """Insert at the spoke-gap centers, then approach the final contacts radially."""
         rospy.loginfo("=== EXECUTING TWO-PHASE SAFE INSERTION ===")
         rospy.loginfo("Using user-verified same-side strategy")
 
@@ -3548,7 +3191,6 @@ class DescendAndContactState(SingleUAVStateBase):
         # === PHASE 1: SAFE INSERTION TO GAP CENTERS ===
         rospy.loginfo("=== PHASE 1: SAFE INSERTION TO GAP CENTERS ===")
 
-        # Calculate UAV position for Phase 1 (safe insertion)
         phase1_uav_pos, phase1_uav_yaw = self.calculate_uav_position_for_targets(
             phase1_left_safe, phase1_right_safe, self.valve_pos[2])
 
@@ -3566,14 +3208,12 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"  UAV position: ({phase1_uav_pos[0]:.3f}, {phase1_uav_pos[1]:.3f}, {phase1_uav_pos[2]:.3f})")
         rospy.loginfo(f"  UAV yaw: {math.degrees(phase1_uav_yaw):.1f} deg")
 
-        # Execute Phase 1 movement using DIRECT valve insertion control (replaces complex three-stage)
         current_pos = self.get_current_position()
         if current_pos is None:
             rospy.logerr("Cannot get current position for Phase 1 movement")
             return False
 
         rospy.loginfo("Using THREE-STAGE INSERTION WITH Z-AXIS CONTROL (fixed approach)")
-        # Use fixed three-stage insertion strategy with correct Z-axis control
         if not self.motion_controller.execute_three_stage_insertion_with_adaptive_replanning(
             start_pos=current_pos,
             target_pos=phase1_uav_pos,
@@ -3585,7 +3225,6 @@ class DescendAndContactState(SingleUAVStateBase):
 
         rospy.loginfo("=== PHASE 2: RADIAL APPROACH TO FINAL CONTACT POINTS ===")
 
-        # Calculate UAV position for Phase 2 (final contact)
         phase2_uav_pos, phase2_uav_yaw = self.calculate_uav_position_for_targets(
             phase2_left_final, phase2_right_final, self.valve_pos[2])
 
@@ -3599,14 +3238,12 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"  UAV position: ({phase2_uav_pos[0]:.3f}, {phase2_uav_pos[1]:.3f}, {phase2_uav_pos[2]:.3f})")
         rospy.loginfo(f"  UAV yaw: {math.degrees(phase2_uav_yaw):.1f} deg")
 
-        # Execute Phase 2 movement (radial approach)
         if not self.execute_radial_approach_movement(phase2_uav_pos, phase2_uav_yaw):
             rospy.logerr("Phase 2: Failed to reach final contact position")
             return False
 
         rospy.loginfo("[OK] Phase 2 completed - Claws at final contact points (inner rim)")
 
-        # === FINAL VERIFICATION ===
         final_pos = self.get_current_position()
         if final_pos:
             success = self.verify_two_phase_insertion_result(
@@ -3624,39 +3261,23 @@ class DescendAndContactState(SingleUAVStateBase):
         return False
 
     def calculate_uav_position_for_targets(self, left_target, right_target, target_z):
-        """
-        Calculate UAV position and yaw to achieve specific claw targets
-        FIXED: Simplified geometric calculation with consistent dual-fang center computation
-
-        Args:
-            left_target: (x, y, z) position for left claw
-            right_target: (x, y, z) position for right claw
-            target_z: Target Z height for claws
-
-        Returns:
-            tuple: (uav_position, uav_yaw) or (None, None) if calculation fails
-        """
+        """Return (UAV position, yaw) for the two claw targets, or (None, None) on failure."""
         try:
-            # FIXED: Single calculation of dual-fang center position (eliminate duplicate)
             dual_fang_center_x = (left_target[0] + right_target[0]) / 2
             dual_fang_center_y = (left_target[1] + right_target[1]) / 2
             dual_fang_center_z = target_z
 
-            # FIXED: Calculate UAV yaw from claw separation vector (more reliable than valve center)
-            # The claw separation vector defines the UAV's required orientation
             claw_vector_x = right_target[0] - left_target[0]
             claw_vector_y = right_target[1] - left_target[1]
 
             # UAV yaw is perpendicular to claw separation vector (claws are aligned with UAV Y-axis)
             base_uav_yaw = math.atan2(claw_vector_y, claw_vector_x) - math.pi/2
 
-            # Normalize to [0, 2pi]
             while base_uav_yaw >= 2*math.pi:
                 base_uav_yaw -= 2*math.pi
             while base_uav_yaw < 0:
                 base_uav_yaw += 2*math.pi
 
-            # Get valve center for collision verification
             valve_center_x, valve_center_y = self.valve_pos[0], self.valve_pos[1]
 
             rospy.loginfo(f"=== FIXED GEOMETRIC CALCULATION ===")
@@ -3665,15 +3286,12 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Calculated UAV yaw: {math.degrees(base_uav_yaw):.1f} deg")
             rospy.loginfo(f"Strategy: UAV yaw from claw separation vector (more reliable)")
 
-            # SIMPLIFIED: Verify the calculated claw positions match the input targets
-            # Calculate actual claw positions based on UAV geometry
             calculated_left_x = dual_fang_center_x + self.optimizer.half_claw_separation * math.cos(base_uav_yaw + math.pi/2)
             calculated_left_y = dual_fang_center_y + self.optimizer.half_claw_separation * math.sin(base_uav_yaw + math.pi/2)
 
             calculated_right_x = dual_fang_center_x - self.optimizer.half_claw_separation * math.cos(base_uav_yaw + math.pi/2)
             calculated_right_y = dual_fang_center_y - self.optimizer.half_claw_separation * math.sin(base_uav_yaw + math.pi/2)
 
-            # Calculate positioning errors
             left_error = math.sqrt((calculated_left_x - left_target[0])**2 + (calculated_left_y - left_target[1])**2)
             right_error = math.sqrt((calculated_right_x - right_target[0])**2 + (calculated_right_y - right_target[1])**2)
 
@@ -3685,12 +3303,10 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Calculated right claw: ({calculated_right_x:.3f}, {calculated_right_y:.3f})")
             rospy.loginfo(f"Right positioning error: {right_error*1000:.1f}mm")
 
-            # Check for geometric consistency
             max_error = max(left_error, right_error)
             if max_error > 0.025:  # 25mm tolerance (relaxed for practical operation)
                 rospy.logerr(f"GEOMETRIC INCONSISTENCY: Max error {max_error*1000:.1f}mm > 25mm tolerance")
                 return None, None
-            # SIMPLIFIED: Basic collision avoidance check
             left_distance_to_center = math.sqrt((calculated_left_x - valve_center_x)**2 + (calculated_left_y - valve_center_y)**2)
             right_distance_to_center = math.sqrt((calculated_right_x - valve_center_x)**2 + (calculated_right_y - valve_center_y)**2)
 
@@ -3703,7 +3319,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Right clearance: {right_clearance*1000:.1f}mm")
             rospy.loginfo(f"Safety status: {'[OK] SAFE' if min(left_clearance, right_clearance) > 0 else '[FAIL] COLLISION RISK'}")
 
-            # SIMPLIFIED: Calculate UAV position directly (remove complex optimization)
             uav_x = dual_fang_center_x - self.optimizer.dual_fang_center_offset * math.cos(base_uav_yaw)
             uav_y = dual_fang_center_y - self.optimizer.dual_fang_center_offset * math.sin(base_uav_yaw)
             uav_z = self.locked_z  # Use the locked Z from insertion height calculation
@@ -3746,14 +3361,12 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Target position: ({target_pos[0]:.3f}, {target_pos[1]:.3f}, {target_pos[2]:.3f})")
             rospy.loginfo(f"Target yaw: {math.degrees(target_yaw):.1f} deg")
 
-            # Calculate yaw change to determine if end-effector compensation is needed
             yaw_change = self.normalize_angle(target_yaw - self.current_yaw)
             rospy.loginfo(f"Required yaw change: {math.degrees(yaw_change):.1f} deg")
 
             # === STAGE 1: XY POSITIONING ONLY (Z AND YAW LOCKED) ===
             rospy.loginfo("--- Stage 1: XY positioning (Z and yaw LOCKED) ---")
 
-            # Lock Z at current height and yaw at current angle
             stage1_target = (target_pos[0], target_pos[1], current_pos[2])
             stage1_yaw = self.current_yaw  # Keep current yaw
 
@@ -3801,7 +3414,6 @@ class DescendAndContactState(SingleUAVStateBase):
                 rospy.logerr("Cannot get position for Stage 3")
                 return False
 
-            # Lock XY and yaw, only change Z
             stage3_target = (final_pos[0], final_pos[1], self.locked_z)
 
             if not self.execute_z_only_movement(final_pos, stage3_target):
@@ -3839,7 +3451,6 @@ class DescendAndContactState(SingleUAVStateBase):
                 rospy.logerr("Cannot get current position")
                 return False
 
-            # Calculate movement requirements
             yaw_change = self.normalize_angle(target_yaw - self.current_yaw)
             xy_distance = math.sqrt((target_pos[0] - current_pos[0])**2 +
                                   (target_pos[1] - current_pos[1])**2)
@@ -3847,7 +3458,6 @@ class DescendAndContactState(SingleUAVStateBase):
 
             rospy.loginfo(f"Required movements - XY: {xy_distance*1000:.1f}mm, Z: {z_distance*1000:.1f}mm, Yaw: {math.degrees(yaw_change):.1f} deg")
 
-            # REAL MACHINE OPTIMIZATION: Adjust thresholds based on environment
             is_simulation = rospy.get_param("~simulation", True)
 
             if is_simulation:
@@ -3919,7 +3529,6 @@ class DescendAndContactState(SingleUAVStateBase):
             bool: Success status
         """
         try:
-            # Calculate actual claw positions
             dual_fang_center_x = final_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(self.current_yaw)
             dual_fang_center_y = final_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(self.current_yaw)
 
@@ -3929,13 +3538,11 @@ class DescendAndContactState(SingleUAVStateBase):
             actual_right_claw_x = dual_fang_center_x - self.optimizer.half_claw_separation * math.cos(self.current_yaw + math.pi/2)
             actual_right_claw_y = dual_fang_center_y - self.optimizer.half_claw_separation * math.sin(self.current_yaw + math.pi/2)
 
-            # Calculate positioning errors
             left_error = math.sqrt((actual_left_claw_x - left_target[0])**2 +
                                  (actual_left_claw_y - left_target[1])**2)
             right_error = math.sqrt((actual_right_claw_x - right_target[0])**2 +
                                   (actual_right_claw_y - right_target[1])**2)
 
-            # Calculate actual claw separation
             actual_separation = math.sqrt((actual_right_claw_x - actual_left_claw_x)**2 +
                                         (actual_right_claw_y - actual_left_claw_y)**2)
 
@@ -3952,7 +3559,6 @@ class DescendAndContactState(SingleUAVStateBase):
             rospy.loginfo(f"Expected separation: {same_side_result['actual_separation']*1000:.1f}mm")
             rospy.loginfo(f"Required separation: {same_side_result['required_separation']*1000:.1f}mm")
 
-            # Success criteria
             positioning_accurate = left_error < 0.01 and right_error < 0.01  # 10mm tolerance
             separation_adequate = actual_separation >= same_side_result['required_separation'] * 0.95
 
@@ -3988,10 +3594,8 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"XY-only movement: ({start_pos[0]:.3f}, {start_pos[1]:.3f}) -> ({target_pos[0]:.3f}, {target_pos[1]:.3f})")
         rospy.loginfo(f"Z locked at: {start_pos[2]:.3f}m, Yaw locked at: {math.degrees(locked_yaw):.1f} deg")
 
-        # Create trajectory with locked Z and yaw
         xy_target = (target_pos[0], target_pos[1], start_pos[2])  # Lock Z
 
-        # Calculate distance for adaptive speed
         xy_distance = math.sqrt((target_pos[0] - start_pos[0])**2 + (target_pos[1] - start_pos[1])**2)
 
         # SLOWER adaptive duration based on distance for better precision
@@ -4027,7 +3631,6 @@ class DescendAndContactState(SingleUAVStateBase):
 
         rospy.loginfo(f"Adaptive thresholds: pos={pos_tolerance*1000:.0f}mm, yaw={math.degrees(yaw_tolerance):.1f} deg ({tolerance_context})")
 
-        # Execute optimized trajectory with improved Z-axis stability
         return self.motion_controller.execute_smooth_trajectory_with_yaw(
             start_pos=start_pos,
             target_pos=xy_target,
@@ -4061,7 +3664,6 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Yaw adjustment with compensation: {math.degrees(current_yaw):.1f} deg -> {math.degrees(target_yaw):.1f} deg")
         rospy.loginfo(f"Yaw change magnitude: {math.degrees(yaw_change_magnitude):.1f} deg")
 
-        # Check if progressive adjustment is needed for large yaw changes
         if yaw_change_magnitude > math.radians(45):  # 45 deg threshold
             rospy.loginfo("Large yaw change detected - using progressive adjustment")
             return self.execute_progressive_yaw_adjustment(current_yaw, target_yaw)
@@ -4092,7 +3694,6 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Total yaw change: {math.degrees(yaw_change_magnitude):.1f} deg")
         rospy.loginfo(f"Progressive steps: {num_steps} steps")
 
-        # Calculate step angles
         step_size = total_yaw_change / num_steps
         rospy.loginfo(f"Step size: {math.degrees(step_size):.1f} deg per step")
 
@@ -4104,27 +3705,23 @@ class DescendAndContactState(SingleUAVStateBase):
 
         rospy.loginfo(f"Initial end-effector position: ({initial_end_effector_x:.3f}, {initial_end_effector_y:.3f})")
 
-        # Execute progressive steps
         current_yaw = start_yaw
         for step in range(num_steps):
             step_target_yaw = start_yaw + (step + 1) * step_size
 
             rospy.loginfo(f"--- Step {step + 1}/{num_steps}: {math.degrees(current_yaw):.1f} deg -> {math.degrees(step_target_yaw):.1f} deg ---")
 
-            # Execute single step
             success = self.execute_single_step_yaw_adjustment(current_yaw, step_target_yaw, step_number=step+1)
 
             if not success:
                 rospy.logerr(f"Progressive yaw adjustment failed at step {step + 1}")
                 return False
 
-            # Update current yaw for next step
             current_yaw = self.current_yaw
 
             # Small pause between steps for stability
             time.sleep(1.0)  # Increased from 0.5s to 1.0s for better settling
 
-        # Final verification
         final_pos = self.get_current_position()
         final_yaw = self.current_yaw
         final_end_effector_x = final_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(final_yaw)
@@ -4173,7 +3770,6 @@ class DescendAndContactState(SingleUAVStateBase):
 
         rospy.loginfo(f"{step_prefix}LOCKING end-effector at: ({locked_end_effector_x:.3f}, {locked_end_effector_y:.3f})")
 
-        # Execute real-time yaw adjustment with end-effector position feedback
         return self.execute_realtime_yaw_with_endeffector_lock(
             current_yaw, target_yaw, locked_end_effector_x, locked_end_effector_y,
             current_pos[2], step_prefix)
@@ -4181,70 +3777,45 @@ class DescendAndContactState(SingleUAVStateBase):
     def execute_realtime_yaw_with_endeffector_lock(self, start_yaw, target_yaw,
                                                    locked_ee_x, locked_ee_y, locked_z,
                                                    step_prefix=""):
-        """
-        Execute yaw adjustment with REAL-TIME end-effector position locking.
-
-        This method continuously calculates the required UAV position to maintain
-        the end-effector at the locked position while rotating the UAV.
-
-        Args:
-            start_yaw: Starting yaw angle
-            target_yaw: Target yaw angle
-            locked_ee_x: Locked end-effector X position
-            locked_ee_y: Locked end-effector Y position
-            locked_z: Locked Z position
-            step_prefix: Logging prefix
-
-        Returns:
-            bool: Success status
-        """
+        """Rotate from start_yaw to target_yaw while holding the end-effector XY position and flight height."""
         rospy.loginfo(f"{step_prefix}Real-time yaw adjustment: {math.degrees(start_yaw):.1f} deg -> {math.degrees(target_yaw):.1f} deg")
         rospy.loginfo(f"{step_prefix}End-effector LOCKED at: ({locked_ee_x:.3f}, {locked_ee_y:.3f})")
 
-        # Calculate yaw adjustment parameters
         yaw_change = self.normalize_angle(target_yaw - start_yaw)
         yaw_change_magnitude = abs(yaw_change)
 
-        # Determine rotation direction and speed
         rotation_speed = 0.15  # rad/s - slower for precision
         max_duration = 20.0
         duration = min(max_duration, yaw_change_magnitude / rotation_speed)
 
         rospy.loginfo(f"{step_prefix}Rotation duration: {duration:.1f}s for {math.degrees(yaw_change_magnitude):.1f} deg")
 
-        # Execute real-time feedback control
         start_time = rospy.Time.now()
         rate = rospy.Rate(20)  # 20 Hz for smooth control
 
         while (rospy.Time.now() - start_time).to_sec() < duration and not rospy.is_shutdown():
-            # Calculate current progress
             elapsed = (rospy.Time.now() - start_time).to_sec()
             progress = min(1.0, elapsed / duration)
 
-            # Interpolate target yaw
             current_target_yaw = start_yaw + progress * yaw_change
 
             # Calculate required UAV position to maintain locked end-effector position
             required_uav_x = locked_ee_x - self.optimizer.dual_fang_center_offset * math.cos(current_target_yaw)
             required_uav_y = locked_ee_y - self.optimizer.dual_fang_center_offset * math.sin(current_target_yaw)
 
-            # Send position and yaw command
             self.motion_controller.send_trajectory_point(
                 (required_uav_x, required_uav_y, locked_z), current_target_yaw)
 
             rate.sleep()
 
-        # Final verification
         time.sleep(1.0)  # Allow settling
         final_pos = self.get_current_position()
         final_yaw = self.current_yaw
 
         if final_pos:
-            # Calculate actual end-effector position
             actual_ee_x = final_pos[0] + self.optimizer.dual_fang_center_offset * math.cos(final_yaw)
             actual_ee_y = final_pos[1] + self.optimizer.dual_fang_center_offset * math.sin(final_yaw)
 
-            # Calculate end-effector drift
             ee_drift = math.sqrt((actual_ee_x - locked_ee_x)**2 + (actual_ee_y - locked_ee_y)**2)
 
             rospy.loginfo(f"{step_prefix}Final UAV: ({final_pos[0]:.3f}, {final_pos[1]:.3f}, {final_pos[2]:.3f})")
@@ -4271,7 +3842,6 @@ class DescendAndContactState(SingleUAVStateBase):
         # Send yaw command with locked position
         self.motion_controller.send_trajectory_point(current_pos, target_yaw)
 
-        # Wait for yaw convergence with timeout
         start_time = time.time()
         rate = rospy.Rate(10)
 
@@ -4321,7 +3891,6 @@ class DescendAndContactState(SingleUAVStateBase):
             pos_threshold = 0.008  # Relaxed threshold for gentle mode
             yaw_threshold = 0.05   # Very relaxed yaw threshold
         else:
-            # Standard descent mode
             self.motion_controller._force_position_hold = False
             descent_speed = 0.1    #  标准速度提升到0.1 m/s
             min_duration = 5.0     # Reduced minimum duration
@@ -4334,7 +3903,6 @@ class DescendAndContactState(SingleUAVStateBase):
         mode_context = "POSITION_HOLD" if hasattr(self.motion_controller, '_force_position_hold') and self.motion_controller._force_position_hold else "STANDARD"
         rospy.loginfo(f"Control mode: {mode_context}, pos_threshold: {pos_threshold*1000:.0f}mm, yaw_threshold: {math.degrees(yaw_threshold):.1f} deg")
 
-        # Execute smooth Z descent with progressive precision control
         return self.motion_controller.execute_progressive_precision_trajectory(
             start_pos, z_target, locked_yaw,
             final_pos_threshold=pos_threshold,  # Adaptive precision
@@ -4361,7 +3929,6 @@ class DescendAndContactState(SingleUAVStateBase):
         # Note: insertion geometry should be passed from DescendAndContactState
         # If not available, the system should use existing insertion_info
 
-        # Extract legacy parameters
         optimal_uav_position = params.get('optimal_uav_position')
         optimal_uav_yaw = params.get('optimal_uav_yaw')
         left_claw_target = params.get('left_claw_target')
@@ -4375,13 +3942,11 @@ class DescendAndContactState(SingleUAVStateBase):
         rospy.loginfo(f"Target UAV position: ({optimal_uav_position[0]:.3f}, {optimal_uav_position[1]:.3f}, {optimal_uav_position[2]:.3f})")
         rospy.loginfo(f"Target UAV yaw: {math.degrees(optimal_uav_yaw):.1f} deg")
 
-        # Execute direct movement to target position
         target_pos = (optimal_uav_position[0], optimal_uav_position[1], self.locked_z)
 
         return self.execute_safe_movement_to_position(target_pos, optimal_uav_yaw)
 
 
-# Additional states for the complete state machine
 class RotateValveState(SingleUAVStateBase):
     def __init__(self, module_id=1):
         super().__init__(outcomes=['succeeded', 'failed'],
@@ -4396,25 +3961,10 @@ class RotateValveState(SingleUAVStateBase):
         self.position_check_interval = 0.5  # Check position every 0.5s
 
     def execute(self, userdata):
-        """
-        Dragon Manipulate模式 - Beetle适配版
-
-        实现完整的SE(3)联合控制：
-        1. 在线轨迹生成：恒定角速度 + 自适应半径
-        2. POS_VEL_MODE：位置+速度联合控制
-        3. 外力前馈：向心力补偿 + 转动扭矩
-        4. 力矩微调：根据阀门阻力实时调整
-        5. 半径锁定：80%目标速度时锁定半径
-
-        Dragon核心概念在Beetle上的实现：
-        - delta_yaw = delta_t * turn_vel（在线轨迹更新）
-        - SE(3) force/torque feedforward
-        - Radius adaptation and locking mechanism
-        """
+        """跟踪阀门圆周轨迹，根据阀门转速调整半径和前馈力矩。"""
         rospy.loginfo("=== Dragon Manipulate模式 - Beetle SE(3)联合控制 ===")
         rospy.loginfo("特性: 在线轨迹生成 + POS_VEL_MODE + 外力前馈 + 半径锁定")
 
-        # 获取前一状态的参数
         initial_valve_yaw = userdata.initial_valve_yaw if hasattr(userdata, 'initial_valve_yaw') else 0.0
         valve_yaw_threshold = userdata.valve_yaw_change_threshold if hasattr(userdata, 'valve_yaw_change_threshold') else math.radians(10.0)
 
@@ -4440,7 +3990,6 @@ class RotateValveState(SingleUAVStateBase):
         corrected_valve_center = [valve_pos[0], valve_pos[1], insertion_depth_z]
         rospy.loginfo(f"Z坐标修正: 阀门中心({valve_pos[2]:.3f}) -> 插入深度({insertion_depth_z:.3f})")
 
-        # 计算初始几何参数
         relative_pos = np.array(current_pos[:2]) - np.array(corrected_valve_center[:2])
         initial_radius = np.linalg.norm(relative_pos)
 
@@ -4451,7 +4000,6 @@ class RotateValveState(SingleUAVStateBase):
         # Dragon接力机制：基于Contact状态创建轨迹生成器（确保连续性）
         if hasattr(userdata, 'trajectory_state') and userdata.trajectory_state is not None:
             traj_state = userdata.trajectory_state
-            # 使用传递的状态参数创建新的轨迹生成器
             trajectory_generator = OnlineCircularTrajectoryGenerator(
                 valve_center=corrected_valve_center,  # 使用修正的Z坐标
                 initial_radius=traj_state['initial_radius'],
@@ -4470,7 +4018,6 @@ class RotateValveState(SingleUAVStateBase):
                 trajectory_generator.radius_locked = traj_state['radius_locked']
             if 'locked_radius' in traj_state:
                 trajectory_generator.locked_radius = traj_state['locked_radius']
-            # 恢复lock_radius_value
             if 'lock_radius_value' in traj_state and traj_state['lock_radius_value'] is not None:
                 trajectory_generator.lock_radius_value = traj_state['lock_radius_value']
             elif 'locked_radius' in traj_state:
@@ -4479,7 +4026,6 @@ class RotateValveState(SingleUAVStateBase):
             rospy.loginfo("[OK] 基于Contact状态重建轨迹生成器，确保连续性")
             rospy.loginfo(f"[OK] 状态恢复: 半径={traj_state['initial_radius']*1000:.1f}mm, 锁定={traj_state.get('radius_locked', False)}")
         else:
-            # 后备方案：全新创建
             rospy.logwarn("未找到Contact轨迹状态，创建新轨迹生成器（连续性丢失）")
             trajectory_generator = OnlineCircularTrajectoryGenerator(
                 valve_center=corrected_valve_center,
@@ -4491,7 +4037,6 @@ class RotateValveState(SingleUAVStateBase):
             # 重要：基于当前位置初始化角度
             trajectory_generator.initialize_from_current_position(current_pos)
 
-        # Dragon Manipulate参数
         target_valve_rotation = math.radians(90.0)  # 目标阀门转动角度：90 deg（典型阀门1/4圈）
         max_manipulation_time = 45.0  # 最大操作时间
         force_adaptation_rate = 0.1   # 力自适应速率
@@ -4506,14 +4051,12 @@ class RotateValveState(SingleUAVStateBase):
             baseline_torque = [0.0, 0.0, 0.1]  # 默认z轴扭矩0.1N*m
             rospy.logwarn("未找到Contact扭矩，使用默认基线")
 
-        # 性能监控
         start_time = rospy.Time.now().to_sec()
         last_valve_yaw = current_valve_yaw
         last_valve_check_time = start_time
         valve_motion_stalled_time = 0.0
         max_valve_rotation_achieved = 0.0
 
-        # 控制循环
         control_rate = rospy.Rate(25)  # 优化：25Hz（与轨迹生成器同步）
         rospy.loginfo(f"=== 开始Dragon Manipulate控制循环 ===")
         rospy.loginfo(f"目标: {math.degrees(target_valve_rotation):.1f} deg阀门转动")
@@ -4521,7 +4064,6 @@ class RotateValveState(SingleUAVStateBase):
         while (rospy.Time.now().to_sec() - start_time) < max_manipulation_time:
             current_time = rospy.Time.now().to_sec()
 
-            # 获取当前状态
             current_pos = self.get_current_position()
             current_yaw = self.get_current_yaw()
             current_valve_yaw = self.valve_yaw
@@ -4531,7 +4073,6 @@ class RotateValveState(SingleUAVStateBase):
                 control_rate.sleep()
                 continue
 
-            # 计算阀门转动进度
             valve_rotation = abs(current_valve_yaw - initial_valve_yaw)
             max_valve_rotation_achieved = max(max_valve_rotation_achieved, valve_rotation)
 
@@ -4543,15 +4084,12 @@ class RotateValveState(SingleUAVStateBase):
                 last_valve_yaw = current_valve_yaw
                 last_valve_check_time = current_time
 
-                # 检测阀门运动停滞
                 if valve_angular_velocity < 0.01:  # < 0.6 deg/s认为停滞
                     valve_motion_stalled_time += dt
                 else:
                     valve_motion_stalled_time = 0.0
 
-            # Dragon核心：在线轨迹状态更新
             try:
-                # 检查轨迹生成器对象类型和完整性
                 if not isinstance(trajectory_generator, OnlineCircularTrajectoryGenerator):
                     rospy.logerr(f"轨迹生成器类型错误: {type(trajectory_generator)}，重新创建")
                     trajectory_generator = OnlineCircularTrajectoryGenerator(
@@ -4561,7 +4099,6 @@ class RotateValveState(SingleUAVStateBase):
                         control_rate=25.0,  # 优化：25Hz
                         debug=True
                     )
-                    # 重要：重新创建后必须初始化
                     trajectory_generator.initialize_from_current_position(current_pos)
 
                 elif not hasattr(trajectory_generator, 'update_state'):
@@ -4573,10 +4110,8 @@ class RotateValveState(SingleUAVStateBase):
                         control_rate=25.0,  # 优化：25Hz
                         debug=True
                     )
-                    # 重要：重新创建后必须初始化
                     trajectory_generator.initialize_from_current_position(current_pos)
 
-                # 确认update_state方法是可调用的
                 if not callable(getattr(trajectory_generator, 'update_state', None)):
                     rospy.logerr("update_state方法不可调用，重新创建轨迹生成器")
                     trajectory_generator = OnlineCircularTrajectoryGenerator(
@@ -4586,7 +4121,6 @@ class RotateValveState(SingleUAVStateBase):
                         control_rate=25.0,  # 优化：25Hz
                         debug=True
                     )
-                    # 重要：重新创建后必须初始化
                     trajectory_generator.initialize_from_current_position(current_pos)
 
                 state_info = trajectory_generator.update_state(
@@ -4594,7 +4128,6 @@ class RotateValveState(SingleUAVStateBase):
                 )
             except Exception as e:
                 rospy.logerr(f"轨迹生成器update_state失败: {e}")
-                # 应急措施：创建新的轨迹生成器
                 trajectory_generator = OnlineCircularTrajectoryGenerator(
                     valve_center=corrected_valve_center,
                     initial_radius=initial_radius,
@@ -4602,33 +4135,28 @@ class RotateValveState(SingleUAVStateBase):
                     control_rate=25.0,  # 优化：25Hz
                     debug=True
                 )
-                # 重要：应急重新创建后必须初始化
                 trajectory_generator.initialize_from_current_position(current_pos)
 
                 state_info = trajectory_generator.update_state(
                     current_pos, current_yaw, valve_angular_velocity
                 )
 
-            # Dragon核心：生成SE(3)控制目标
             target_state = trajectory_generator.generate_target_state()
 
             # Dragon扭矩基线接力：使用Contact阶段传递的扭矩基线
             if 'torque' in target_state:
-                # 将生成的扭矩与基线扭矩结合
                 generated_torque = target_state['torque']
                 combined_torque = [baseline_torque[i] + generated_torque[i] for i in range(3)]
                 target_state['torque'] = combined_torque
             else:
                 target_state['torque'] = baseline_torque
 
-            # Dragon核心：扭矩自适应（根据阀门响应）
             if valve_angular_velocity > 0.05:  # 阀门正在转动
                 # 动态扭矩调整：阀门转得快就减小扭矩，转得慢就增大扭矩
                 resistance_factor = max(0.5, min(2.0, 0.3 / max(0.05, valve_angular_velocity)))
                 adapted_torque = [t * resistance_factor for t in target_state['torque']]
                 target_state['torque'] = adapted_torque
 
-            # Dragon核心：SE(3)联合控制执行
             self.beetle.executeTrajectoryWithWrench(
                 pos=target_state['position'],
                 rot=target_state['yaw'],
@@ -4638,7 +4166,6 @@ class RotateValveState(SingleUAVStateBase):
                 torque=target_state['torque']
             )
 
-            # 检查成功条件
             if valve_rotation >= target_valve_rotation:
                 elapsed_time = current_time - start_time
                 if elapsed_time > min_manipulation_time:  # 确保最小操作时间
@@ -4647,7 +4174,6 @@ class RotateValveState(SingleUAVStateBase):
                     rospy.loginfo(f"最终角速度: {math.degrees(state_info['angular_velocity']):.1f} deg/s")
                     rospy.loginfo(f"半径锁定: {'是' if state_info['radius_locked'] else '否'}")
 
-                    # 清除外力前馈
                     self.beetle.clearExternalWrench(duration=1.0, rate_hz=25.0)
 
                     # 保存轨迹状态给脱离阶段使用
@@ -4664,7 +4190,6 @@ class RotateValveState(SingleUAVStateBase):
                     rospy.loginfo_throttle(1.0, f"达到目标转动，等待最小操作时间 "
                                                 f"({elapsed_time:.1f}s < {min_manipulation_time:.1f}s)")
 
-            # 检查失败条件：阀门运动停滞
             if valve_motion_stalled_time > valve_stuck_threshold:
                 rospy.logwarn(f"检测到阀门运动停滞 {valve_motion_stalled_time:.1f}s > {valve_stuck_threshold:.1f}s")
                 if max_valve_rotation_achieved > target_valve_rotation * 0.7:  # 达到70%认为部分成功
@@ -4675,7 +4200,6 @@ class RotateValveState(SingleUAVStateBase):
                     self.beetle.clearExternalWrench(duration=1.0, rate_hz=25.0)
                     return 'failed'
 
-            # 调试信息输出
             if current_time - start_time > 2.0:  # 2秒后开始输出调试信息
                 status = trajectory_generator.get_status_info()
                 rospy.loginfo_throttle(3.0,
@@ -4692,7 +4216,6 @@ class RotateValveState(SingleUAVStateBase):
 
             control_rate.sleep()
 
-        # 超时处理
         final_valve_rotation = abs(self.valve_yaw - initial_valve_yaw)
         self.beetle.clearExternalWrench(duration=1.0, rate_hz=25.0)
 
@@ -4723,18 +4246,7 @@ class DisengageFromValveState(SingleUAVStateBase):
                         module_id=module_id)
 
     def execute(self, userdata):
-        """
-        Dragon Finish模式 - Beetle有序脱离流程（优化版）
-
-        实现标准的5阶段有序脱离（针对卡住问题优化）：
-        1. 松弛阶段：停止外力前馈，保持位置2秒让系统稳定
-        1.5. 反向旋转脱离：反向旋转20 deg释放机械约束，防止卡住
-        2. 垂直抬高：沿世界坐标系z轴向上拔出爪子（5cm）
-        3. 水平脱离：径向移动远离阀门（15cm）
-        4. 安全位置：移动到起始位置上方准备降落
-
-        新增的反向旋转阶段可有效解决爪子在阀门槽中卡住的问题
-        """
+        """卸载前馈后反转脱离，再恢复起始高度、偏航和水平位置。"""
         rospy.loginfo("=== Dragon Finish模式 - Beetle有序脱离流程（优化版） ===")
         rospy.loginfo("阶段: 松弛 -> 反向旋转脱离(15 deg) -> 垂直抬高 -> 水平脱离 -> 安全位置")
 
@@ -4742,7 +4254,6 @@ class DisengageFromValveState(SingleUAVStateBase):
             rospy.logerr("无法获取位置数据进行脱离")
             return 'failed'
 
-        # 获取当前状态
         current_pos = self.get_current_position()
         current_yaw = self.get_current_yaw()
         valve_pos = self.valve_pos
@@ -4778,7 +4289,6 @@ class DisengageFromValveState(SingleUAVStateBase):
             rospy.logerr("Z上升失败，脱离中止")
             return 'failed'
 
-        # 更新位置
         current_pos = self.get_current_position()
         current_yaw = self.get_current_yaw()
         if current_pos is None or current_yaw is None:
@@ -4790,7 +4300,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         if yaw_adjust_result != 'success':
             rospy.logwarn("Yaw调整异常，但继续执行后续步骤")
 
-        # 更新位置和偏航
         current_pos = self.get_current_position()
         current_yaw = self.get_current_yaw()
         if current_pos is None or current_yaw is None:
@@ -4802,7 +4311,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         if return_result != 'success':
             rospy.logwarn("返回起始点异常，但脱离基本完成")
 
-        # 设置最终脱离位置
         final_pos = self.get_current_position()
         if final_pos is not None:
             userdata.disengagement_position = final_pos
@@ -4817,7 +4325,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         """
         rospy.loginfo(">>> 阶段1: 松弛阶段 - 停止外力前馈")
 
-        # 清除所有外力前馈
         self.beetle.clearExternalWrench(duration=1.0, rate_hz=25.0)
         rospy.loginfo("[OK] 外力前馈已清除")
 
@@ -4861,11 +4368,9 @@ class DisengageFromValveState(SingleUAVStateBase):
             rospy.loginfo(f"[OK] 反向角速度: {math.degrees(trajectory_generator.target_angular_velocity):.1f} deg/s")
             rospy.loginfo(f"[OK] 当前半径: {trajectory_generator.current_radius*1000:.1f}mm")
         else:
-            # 后备方案：创建新的轨迹生成器
             rospy.logwarn("未找到ROTATE_VALVE轨迹状态，创建新生成器（连续性丢失）")
             corrected_valve_center = [valve_pos[0], valve_pos[1], current_pos[2]]
 
-            # 计算初始半径
             relative_pos = np.array(current_pos[:2]) - np.array(corrected_valve_center[:2])
             initial_radius = np.linalg.norm(relative_pos)
 
@@ -4883,7 +4388,6 @@ class DisengageFromValveState(SingleUAVStateBase):
                 rospy.logerr(f"反向旋转轨迹生成器创建失败: {e}")
                 return 'failed'
 
-        # 反向旋转参数（优化版）
         target_reverse_angle = math.radians(15)  # 15度反向旋转（减少角度）
         reverse_duration = 6.0  # 最多6秒反向旋转时间
         control_rate = rospy.Rate(25)  # 25Hz控制频率
@@ -4894,7 +4398,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         # 基于UAV实际yaw角度的反向旋转控制（更准确、更温和）
         target_angular_speed = math.radians(2.0)  # 减慢到2 deg/s，更温和的反向旋转
 
-        # 记录初始yaw角度作为参考
         initial_yaw = current_yaw
         rospy.loginfo(f"初始偏航角: {math.degrees(initial_yaw):.1f} deg")
         rospy.loginfo(f"目标反向旋转: {math.degrees(target_reverse_angle):.1f} deg")
@@ -4907,12 +4410,10 @@ class DisengageFromValveState(SingleUAVStateBase):
             current_time = rospy.Time.now().to_sec()
             elapsed_time = current_time - start_time
 
-            # 超时检查
             if elapsed_time > reverse_duration:
                 rospy.logwarn(f"反向旋转超时: {elapsed_time:.1f}s > {reverse_duration:.1f}s")
                 break
 
-            # 获取当前状态
             current_pos_updated = self.get_current_position()
             current_yaw_updated = self.get_current_yaw()
 
@@ -4931,18 +4432,15 @@ class DisengageFromValveState(SingleUAVStateBase):
             # 累计角度变化（取绝对值，因为我们关心变化量）
             accumulated_yaw_change = abs(yaw_diff)
 
-            # 基于实际yaw角度变化的完成检查
             if accumulated_yaw_change >= target_reverse_angle:
                 rospy.loginfo(f"[OK] 反向旋转完成: 实际UAV yaw变化 {math.degrees(accumulated_yaw_change):.1f} deg")
                 break
 
             # 生成目标状态（使用轨迹生成器，但设置较慢的角速度）
             try:
-                # 临时设置较慢的角速度
                 original_velocity = trajectory_generator.target_angular_velocity
                 trajectory_generator.target_angular_velocity = -target_angular_speed  # 设置温和的反向速度
 
-                # 更新轨迹生成器状态
                 state_info = trajectory_generator.update_state(
                     current_pos_updated, current_yaw_updated, 0.0
                 )
@@ -4951,10 +4449,8 @@ class DisengageFromValveState(SingleUAVStateBase):
                 target_pos = target_state['position']
                 target_yaw = target_state['yaw']
 
-                # 执行温和的运动控制
                 self.beetle.targetMotion(target_pos, target_yaw)
 
-                # 恢复原始角速度（为下次循环准备）
                 trajectory_generator.target_angular_velocity = original_velocity
 
             except Exception as e:
@@ -4964,7 +4460,6 @@ class DisengageFromValveState(SingleUAVStateBase):
                 control_rate.sleep()
                 continue
 
-            # 状态反馈（每1秒一次）
             if int(elapsed_time) != int(elapsed_time - 0.04):
                 progress = (accumulated_yaw_change / target_reverse_angle) * 100
                 rospy.loginfo(f"反向旋转进度: 实际yaw变化 {math.degrees(accumulated_yaw_change):.1f} deg/{math.degrees(target_reverse_angle):.1f} deg ({progress:.0f}%), 时间: {elapsed_time:.1f}s")
@@ -4975,11 +4470,9 @@ class DisengageFromValveState(SingleUAVStateBase):
         final_time = rospy.Time.now().to_sec() - start_time
         rospy.loginfo(f"反向旋转完成: 实际UAV yaw变化 {math.degrees(accumulated_yaw_change):.1f} deg (用时: {final_time:.1f}s)")
 
-        # 关键改进：反向旋转后5秒稳定时间
         stabilization_duration = 5.0
         rospy.loginfo(f"开始稳定阶段: 保持当前位置 {stabilization_duration:.1f}s 确保机械脱离完成")
 
-        # 获取稳定位置
         stable_pos = self.get_current_position()
         stable_yaw = self.get_current_yaw()
 
@@ -4990,7 +4483,6 @@ class DisengageFromValveState(SingleUAVStateBase):
             stabilization_rate = rospy.Rate(10)  # 10Hz保持控制
 
             while (rospy.Time.now().to_sec() - stabilization_start_time) < stabilization_duration:
-                # 使用基础位置控制保持稳定
                 self.beetle.targetMotion(stable_pos, stable_yaw)
 
                 if rospy.is_shutdown():
@@ -4999,7 +4491,6 @@ class DisengageFromValveState(SingleUAVStateBase):
 
         rospy.loginfo(f"[OK] 稳定阶段完成，机械脱离充分完成")
 
-        # 基于实际UAV yaw变化的成功判断
         actual_rotation_deg = math.degrees(accumulated_yaw_change)
         target_rotation_deg = math.degrees(target_reverse_angle)
 
@@ -5017,7 +4508,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         """
         rospy.loginfo(">>> 阶段2: 上升到任务开始Z高度")
 
-        # 获取任务开始时的Z高度
         if not hasattr(userdata, 'start_position') or userdata.start_position is None:
             rospy.logerr("无法获取start_position，无法确定目标Z高度")
             return 'failed'
@@ -5029,7 +4519,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         rospy.loginfo(f"目标Z高度: {start_z_height:.3f}m")
         rospy.loginfo(f"上升距离: {(start_z_height - current_z)*1000:.1f}mm")
 
-        # 如果需要上升
         if start_z_height > current_z + 0.01:  # 如果目标高度比当前高度高1cm以上
             ascent_distance = start_z_height - current_z
             target_pos = [current_pos[0], current_pos[1], start_z_height]
@@ -5052,7 +4541,6 @@ class DisengageFromValveState(SingleUAVStateBase):
 
                 rospy.loginfo(f"步骤 {step+1}/{num_steps}: 上升到 Z={intermediate_z:.3f}m")
 
-                # 移动到中间位置并等待收敛
                 success = self.beetle.goPoseWaitConvergence(
                     pos=intermediate_pos,
                     rot=current_yaw,
@@ -5068,7 +4556,6 @@ class DisengageFromValveState(SingleUAVStateBase):
 
                 rospy.sleep(0.2)  # 每步之间短暂停顿，让系统稳定
 
-            # 处理剩余距离（如果有的话）
             if success and remaining_distance > 0.005:  # 如果剩余距离大于5mm
                 final_z = start_z_height
                 final_pos = [current_pos[0], current_pos[1], final_z]
@@ -5099,7 +4586,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         else:
             rospy.loginfo("当前Z高度已达到或超过任务开始高度，无需上升")
 
-        # 稳定等待
         rospy.loginfo("等待1秒让系统稳定...")
         rospy.sleep(1.0)
 
@@ -5120,7 +4606,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         rospy.loginfo(f"当前偏航: {math.degrees(current_yaw):.1f} deg")
         rospy.loginfo(f"目标偏航: {math.degrees(target_yaw):.1f} deg")
 
-        # 计算偏航差值
         yaw_diff = target_yaw - current_yaw
 
         # 处理角度环绕，选择最短旋转路径
@@ -5131,7 +4616,6 @@ class DisengageFromValveState(SingleUAVStateBase):
 
         rospy.loginfo(f"Yaw调整角度: {math.degrees(yaw_diff):.1f} deg")
 
-        # 如果偏航差值较大才执行调整
         if abs(yaw_diff) > math.radians(5.0):  # 5 deg阈值
             success = self.beetle.goPoseWaitConvergence(
                 pos=current_pos,  # 保持当前XYZ位置
@@ -5148,7 +4632,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         else:
             rospy.loginfo("Yaw角度已接近目标，无需调整")
 
-        # 稳定等待
         rospy.loginfo("等待0.5秒让系统稳定...")
         rospy.sleep(0.5)
 
@@ -5161,7 +4644,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         """
         rospy.loginfo(">>> 阶段4: XY移动返回任务起始点")
 
-        # 获取起始位置
         if not hasattr(userdata, 'start_position') or userdata.start_position is None:
             rospy.logerr("无法获取start_position，无法返回起始点")
             return 'failed'
@@ -5171,14 +4653,12 @@ class DisengageFromValveState(SingleUAVStateBase):
         # 目标位置：起始点XY坐标 + 当前Z高度
         target_pos = [start_position[0], start_position[1], current_pos[2]]
 
-        # 计算移动距离
         xy_distance = np.linalg.norm(np.array(target_pos[:2]) - np.array(current_pos[:2]))
         rospy.loginfo(f"返回距离: {xy_distance*1000:.1f}mm")
         rospy.loginfo(f"起始位置: ({start_position[0]:.3f}, {start_position[1]:.3f}, {start_position[2]:.3f})")
         rospy.loginfo(f"目标位置: ({target_pos[0]:.3f}, {target_pos[1]:.3f}, {target_pos[2]:.3f})")
         rospy.loginfo(f"保持偏航: {math.degrees(current_yaw):.1f} deg")
 
-        # 执行XY移动
         if xy_distance > 0.05:  # 如果距离大于5cm才执行移动
             success = self.beetle.goPoseWaitConvergence(
                 pos=target_pos,
@@ -5195,7 +4675,6 @@ class DisengageFromValveState(SingleUAVStateBase):
         else:
             rospy.loginfo("已接近起始点，无需移动")
 
-        # 最终稳定等待
         rospy.loginfo("等待2秒让系统完全稳定...")
         rospy.sleep(2.0)
 
@@ -5210,30 +4689,20 @@ class HorizontalReturnState(SingleUAVStateBase):
                         module_id=module_id)
 
     def execute(self, userdata):
-        """
-        Execute horizontal return to start position using simplified 分层控制架构
-
-        REFACTORED Process (分层控制):
-        1. Use beetle.goPoseWaitConvergence() to return to start XY position
-        2. Keep current Z height during horizontal movement
-        3. Simple geometric calculation - no complex trajectory planning
-        """
+        """Return to the starting XY position at the current height."""
         rospy.loginfo("=== 分层控制: HORIZONTAL RETURN PHASE ===")
         rospy.loginfo("Using simplified return with beetle.goPoseWaitConvergence()")
 
-        # Get start position from userdata
         if not hasattr(userdata, 'start_position') or userdata.start_position is None:
             rospy.logerr("No start position available for horizontal return")
             return 'failed'
 
         start_position = userdata.start_position
 
-        # Wait for required position data
         if not self.wait_for_positions():
             rospy.logerr("Failed to get position data for horizontal return")
             return 'failed'
 
-        # Get current state
         current_pos = self.get_current_position()
         current_yaw = self.get_current_yaw()
         if current_pos is None:
@@ -5255,7 +4724,6 @@ class HorizontalReturnState(SingleUAVStateBase):
         )
         rospy.loginfo(f"Horizontal distance to travel: {horizontal_distance*100:.1f}cm")
 
-        # CORE REFACTORING: Use beetle.goPoseWaitConvergence() for simple return
         success = self.beetle.goPoseWaitConvergence(
             pos=target_pos,
             rot=target_yaw,
@@ -5333,7 +4801,6 @@ def main():
     rospy.init_node('single_uav_valve_rotation')
 
     try:
-        # Get module ID from parameter
         module_id = rospy.get_param('~module_id', 1)
 
         # ========== SE(3)控制关键参数配置 ==========
@@ -5379,7 +4846,6 @@ def main():
             'mass': rospy.get_param('~trajectory/uav_mass', 1.5),  # kg
         }
 
-        # 参数验证和日志输出
         rospy.loginfo("=== Manipulate模式参数 ===")
         for key, value in manipulate_params.items():
             rospy.loginfo(f"  {key}: {value}")
@@ -5400,7 +4866,6 @@ def main():
         for key, value in trajectory_params.items():
             rospy.loginfo(f"  {key}: {value}")
 
-        # 参数合理性检查
         warnings = []
 
         if manipulate_params['target_angular_velocity'] > 1.0:
@@ -5418,7 +4883,6 @@ def main():
         if convergence_params['pos_thresh'] > 0.05:
             warnings.append("位置阈值过大 (>5cm)，精度可能不足")
 
-        # 输出警告
         if warnings:
             rospy.logwarn("=== 参数配置警告 ===")
             for warning in warnings:
@@ -5426,7 +4890,6 @@ def main():
         else:
             rospy.loginfo("SUCCESS: All parameter configurations within reasonable ranges")
 
-        # 将参数存储为ROS参数，供各状态使用
         rospy.set_param('/valve_rotation/manipulate', manipulate_params)
         rospy.set_param('/valve_rotation/contact', contact_params)
         rospy.set_param('/valve_rotation/finish', finish_params)
@@ -5436,20 +4899,16 @@ def main():
         rospy.loginfo(f"Starting single UAV valve rotation for module {module_id}")
         rospy.loginfo("=== Parameter configuration completed, starting state machine execution ===")
 
-        # Create and execute state machine
         sm = create_state_machine(module_id=module_id)
 
-        # Create SMACH viewer (optional)
         sis = smach_ros.IntrospectionServer('single_uav_valve_rotation', sm, '/SM_ROOT')
         sis.start()
 
-        # Execute state machine
         rospy.loginfo("Starting state machine execution...")
         start_time = rospy.Time.now()
         outcome = sm.execute()
         end_time = rospy.Time.now()
 
-        # Execution result statistics
         execution_time = (end_time - start_time).to_sec()
         rospy.loginfo("=== State machine execution completed ===")
         rospy.loginfo(f"Execution result: {outcome}")
@@ -5460,7 +4919,6 @@ def main():
         else:
             rospy.logwarn(f"WARNING: Task ended with status: {outcome}")
 
-        # Stop introspection server
         sis.stop()
 
     except rospy.ROSInterruptException:

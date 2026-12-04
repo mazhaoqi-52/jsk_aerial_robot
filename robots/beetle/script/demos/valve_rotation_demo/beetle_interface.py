@@ -28,14 +28,12 @@ def smoothstep01(value):
     return x * x * (3.0 - 2.0 * x)
 
 
-# Import TaggedWrench message with fallback
 try:
     from beetle.msg import TaggedWrench
 except (ImportError, AttributeError):
     # Handle path conflicts between script/beetle and devel/beetle
     original_path = sys.path.copy()
     try:
-        # Remove conflicting paths temporarily
         for path in [p for p in sys.path if os.path.exists(os.path.join(p, 'beetle'))
                      and not os.path.exists(os.path.join(p, 'beetle', 'msg'))]:
             sys.path.remove(path)
@@ -44,7 +42,6 @@ except (ImportError, AttributeError):
         from beetle.msg import TaggedWrench
     except ImportError:
         sys.path = original_path
-        # Create minimal mock
         import genpy
         class TaggedWrench(genpy.Message):
             __slots__ = ['index', 'wrench']
@@ -57,7 +54,6 @@ except (ImportError, AttributeError):
 class BeetleInterface(object):
     """Interface for controlling Beetle UAV in single or assembly mode."""
 
-    # Flight state constants
     ARM_OFF_STATE = 0
     START_STATE = 1
     ARM_ON_STATE = 2
@@ -80,13 +76,11 @@ class BeetleInterface(object):
             rospy.logwarn(
                 "[BeetleInterface] single_uav_wrench_mode ignored in assembly mode")
 
-        # Parameters
         self.mass = rospy.get_param('~robot_mass', 1.5)
         self.default_pos_thresh = rospy.get_param('~default_pos_thresh', 0.03)
         self.default_rot_thresh = rospy.get_param('~default_rot_thresh', 0.05)
         self.is_simulation = rospy.get_param("~simulation", True)
 
-        # State variables
         self.uav_odom = Odometry()
         self.assembly_odom = Odometry()
         self.assembly_odom_source_stamp = None
@@ -106,7 +100,6 @@ class BeetleInterface(object):
         self.control_pid_source_stamp = None
         self.control_pid_source_advanced_time = None
 
-        # External wrench state
         self.external_wrench_active = False
         self.current_external_wrench = TaggedWrench()
         self.current_ff_force = [0.0, 0.0, 0.0]
@@ -135,12 +128,10 @@ class BeetleInterface(object):
         # zero them out cleanly.
         self._last_est_wrench_task = {}
 
-        # Joy control state
         self.prev_joy_state = Joy()
         self.halt_task = False
         self.force_skip = False
 
-        # Setup publishers
         nav_topic = '/assembly/uav/nav' if assembly_mode else f'/beetle{module_id}/uav/nav'
         self.nav_pub = rospy.Publisher(nav_topic, FlightNav, queue_size=1)
         self.start_pub = rospy.Publisher('teleop_command/start', Empty, queue_size=1)
@@ -234,7 +225,6 @@ class BeetleInterface(object):
         mode_str = "ASSEMBLY" if assembly_mode else "SINGLE"
         rospy.loginfo(f"BeetleInterface[{module_id}] initialized in {mode_str} mode")
 
-    # Callbacks
     def _uav_cb(self, msg):
         self.uav_odom.header = msg.header
         self.uav_odom.pose.pose.position = msg.pose.position
@@ -303,7 +293,6 @@ class BeetleInterface(object):
             rospy.loginfo('Force skip')
         self.prev_joy_state = msg
 
-    # Basic flight commands
     def start(self, sleep=1.0):
         self.start_pub.publish()
         rospy.sleep(sleep)
@@ -317,7 +306,6 @@ class BeetleInterface(object):
     def halt(self):
         self.halt_pub.publish()
 
-    # Position getters
     def getUavPos(self):
         """Get effective position (assembly CoG in assembly mode, UAV pos otherwise)."""
         odom = self.assembly_odom if self.assembly_mode else self.uav_odom
@@ -494,7 +482,6 @@ class BeetleInterface(object):
             return self.assembly_tf_calculator.transform_assembly_to_end_effector(
                 tuple(assembly_pos), assembly_rpy[2], assembly_rpy[1])
         else:
-            # Single mode: calculate from UAV position
             uav_pos = self.getIndividualUavPos()
             uav_rpy = self.getUavRPY()
             if len(uav_pos) == 0 or len(uav_rpy) == 0:
@@ -604,13 +591,11 @@ class BeetleInterface(object):
         nav_msg.target_pos_y = pos_list[1]
         nav_msg.target_pos_z = pos_list[2]
 
-        # Linear velocity
         if vel_list:
             nav_msg.target_vel_x, nav_msg.target_vel_y, nav_msg.target_vel_z = vel_list
         else:
             nav_msg.target_vel_x = nav_msg.target_vel_y = nav_msg.target_vel_z = 0.0
 
-        # Yaw control
         if rot is not None:
             nav_msg.yaw_nav_mode = mode
             if isinstance(rot, (list, tuple, np.ndarray)) and len(rot) == 4:
@@ -621,7 +606,6 @@ class BeetleInterface(object):
             nav_msg.yaw_nav_mode = 0
             nav_msg.target_yaw = 0.0
 
-        # Angular velocity
         if angular_vel is not None:
             if isinstance(angular_vel, (list, tuple, np.ndarray)) and len(angular_vel) == 3:
                 nav_msg.target_omega_x, nav_msg.target_omega_y, nav_msg.target_omega_z = angular_vel
@@ -770,9 +754,7 @@ class BeetleInterface(object):
                 {mid: ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
                  for mid in self._inter_module_ids})
 
-    # ------------------------------------------------------------------
     # Legacy LF task-wrench-share API
-    # ------------------------------------------------------------------
     def setAttachModule(self, module_id, module_masses=None,
                         module_positions=None, module_inertias_diag=None):
         """Declare an external load is bolted to one module and enable
@@ -860,7 +842,6 @@ class BeetleInterface(object):
             norm[int(mid)] = (f, t)
         self._publishInternalWrenchRaw(norm, frame_id=frame_id)
 
-    # --- internal helpers -------------------------------------------------
     def _precomputeTaskDecomposition(self):
         """Cache m_total, mass-centred positions and M_form^{-1} (block-diag
         translation/rotation inertia at formation CoG) so per-call work in
@@ -939,7 +920,6 @@ class BeetleInterface(object):
         if not per_module:
             return
         # Optional self-check: sum W_i^{task,F} == W_ext^F at formation CoG.
-        # Only runs at DEBUG verbosity; cheap (constant work per call).
         if rospy.get_param('~debug_task_wrench_check', False):
             F_sum = np.zeros(3)
             tau_sum = np.zeros(3)

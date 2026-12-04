@@ -39,7 +39,6 @@ class AssemblyHardware:
             raise ValueError('AssemblyHardware requires a guarded DockingMotion')
         self.prepared = False
 
-        # publisher
         self.male_robot, self.male_id = ((leader, leader_id) if attach_dir > 0 else (robot_name, robot_id))
         self.female_robot, self.female_id = ((robot_name, robot_id) if attach_dir > 0 else (leader, leader_id))
         self.docking_pub = rospy.Publisher(self.male_robot+"/docking_cmd", Bool, queue_size=10)

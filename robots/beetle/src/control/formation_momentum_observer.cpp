@@ -1,27 +1,6 @@
 // -*- mode: c++ -*-
-// Formation-level momentum observer — implementation.
-//
-// Version 1: 3D external force estimation only.
-//
-// Observer equation (3D force channel):
-//
-//   Linear momentum:  p_lin = M * v_w   (world frame)
-//
-//   PC allocated force → world:  f_alloc_w = R * f_alloc_cog
-//
-//   Non-linear term (force):  N_f = M * g_w  (gravity in world = [0, 0, +9.8])
-//
-//   Integration:
-//     integrate_term_f += (f_alloc_w - N_f + f_ext_hat) * dt
-//
-//   Observer output (raw):
-//     f_ext_hat_raw = K_f * (p_lin - p_lin_0 - integrate_term_f)
-//
-// Diagnostic equation check:
-//   finite_diff_ext = d(M*v_w)/dt - (f_alloc_w - M*g_w)
-// This should roughly match f_ext_hat when the allocation/thrust model is
-// consistent. If it does not, the observer output is a model residual rather
-// than a trustworthy physical external force.
+// The force channel compares measured world-frame linear momentum with the allocated force minus gravity.
+// A persistent finite-difference residual in unloaded hover indicates a model or thrust mismatch.
 
 #include <beetle/control/formation_momentum_observer.h>
 #include <algorithm>
@@ -64,9 +43,7 @@ void FormationMomentumObserver::initialize(ros::NodeHandle nh)
   nh_ = nh;
   loadParams();
 
-  // Debug-only publishers under global /assemble/formation_observer/ namespace.
-  // Formation observer is a system-level concept (not per-module), so we publish
-  // to a global namespace without the /beetleX/ prefix.
+  // Publish formation diagnostics once in the shared /assemble/formation_observer namespace.
   ros::NodeHandle obs_nh("/assemble/formation_observer");
   est_ext_torque_cog_pub_    = obs_nh.advertise<geometry_msgs::Vector3Stamped>("est_ext_torque_cog", 1);
   est_ext_wrench_pub_        = obs_nh.advertise<geometry_msgs::WrenchStamped>("est_ext_wrench", 1);
@@ -113,7 +90,6 @@ void FormationMomentumObserver::reset()
 
   last_cog_rot_ = Eigen::Matrix3d::Identity();
 
-  // No bias state to reset. Just clear the downstream feedback arming gate.
   ff_armed_ = false;
   ff_armed_time_ = -1.0;
 
@@ -153,15 +129,13 @@ void FormationMomentumObserver::update(
 
   last_cog_rot_ = cog_rot;
 
-  // ========== 3D Force Observer (V1) ==========
+  // Linear momentum in world axes.
   Eigen::Vector3d residual = Eigen::Vector3d::Zero();
 
   if (enable_force_observer_)
   {
-    // 1. Current linear momentum: p = M * v_w  (world frame)
     Eigen::Vector3d p_lin = formation_mass * vel_w;
 
-    // 2. First-time initialization: record initial momentum
     if (!force_initialized_)
     {
       init_linear_momentum_ = p_lin;
@@ -196,17 +170,12 @@ void FormationMomentumObserver::update(
     prev_linear_momentum_ = p_lin;
     prev_linear_momentum_valid_ = true;
 
-    // 5. Integration step:
-    //    integrate_term_f += (f_alloc_w - N_f + f_ext_hat) * dt
     integrate_term_force_ += (model_net_force_w + est_ext_force_w_) * dt;
 
-    // 6. Observer output (raw, internal feedback uses this directly):
     residual = p_lin - init_linear_momentum_ - integrate_term_force_;
     est_ext_force_w_ = force_observer_gain_ * residual;
 
-    // 6b. Output LPF: smooth the raw estimate for publishing/accessors.
-    //     Internal feedback (step 5) keeps using raw est_ext_force_w_ to
-    //     avoid changing observer dynamics.
+    // Filter the published output. The observer integrates the raw estimate.
     if (!est_force_lpf_initialized_)
     {
       est_ext_force_w_filt_ = est_ext_force_w_;
@@ -239,22 +208,17 @@ void FormationMomentumObserver::update(
         p_dot_ready ? 1 : 0, dt, ff_armed_ ? "ARMED" : "DISARMED");
   }
 
-  // ========== 3D Torque Observer (V2) ==========
   // Angular momentum observer in virtual CoG frame:
   //   p_ang = I * omega_cog
   //   N_torque = omega × (I * omega)   (gyroscopic coupling)
   //   integrate_torque += (tau_known_cog - N_torque + tau_ext_hat) * dt
   //   tau_ext_hat = K_t * (p_ang - p_ang_0 - integrate_torque)
-  //
-  // Note: torque channel works entirely in virtual CoG axes.
   Eigen::Vector3d residual_torque = Eigen::Vector3d::Zero();
 
   if (enable_torque_observer_)
   {
-    // 1. Current angular momentum: p_ang = I * omega (virtual CoG frame)
     Eigen::Vector3d p_ang = formation_inertia * omega_cog;
 
-    // 2. First-time initialization for angular channel
     if (!torque_initialized_)
     {
       init_angular_momentum_ = p_ang;
@@ -264,26 +228,19 @@ void FormationMomentumObserver::update(
                init_angular_momentum_.z());
     }
 
-    // 3. PC allocated torque in virtual CoG frame
     Eigen::Vector3d allocated_torque_cog = Eigen::Vector3d::Zero();
     if (allocated_wrench_cog.size() >= 6)
     {
       allocated_torque_cog = allocated_wrench_cog.tail(3);
     }
 
-    // 4. Gyroscopic term: N_torque = omega × (I * omega)
     Eigen::Vector3d gyroscopic = omega_cog.cross(formation_inertia * omega_cog);
 
-    // 5. Integration step:
-    //    integrate_torque += (tau_known_cog - N_torque + tau_ext_hat) * dt
     integrate_term_torque_ += (allocated_torque_cog - gyroscopic + est_ext_torque_cog_) * dt;
 
-    // 6. Observer output (raw):
-    //    tau_ext_hat = K_t * (p_ang - p_ang_0 - integrate_torque)
     residual_torque = p_ang - init_angular_momentum_ - integrate_term_torque_;
     est_ext_torque_cog_ = torque_observer_gain_ * residual_torque;
 
-    // 6b. Output LPF (mirrors force channel; internal feedback uses raw value).
     if (!est_torque_lpf_initialized_)
     {
       est_ext_torque_cog_filt_ = est_ext_torque_cog_;
@@ -296,8 +253,6 @@ void FormationMomentumObserver::update(
       est_ext_torque_cog_filt_ = alpha_t * est_ext_torque_cog_filt_ + (1.0 - alpha_t) * est_ext_torque_cog_;
     }
 
-    // 7. Torque output diagnostic. Keep this at DEBUG to avoid log spam while
-    //    force-observer validation is the current focus.
     double tau_raw_filt_dev = (est_ext_torque_cog_ - est_ext_torque_cog_filt_).norm();
     ROS_DEBUG_THROTTLE(2.0, "[FormObs_T] raw=(%.4f,%.4f,%.4f) filt=(%.4f,%.4f,%.4f) "
                        "|raw-filt|=%.4f gyro=(%.4f,%.4f,%.4f)",
@@ -312,7 +267,6 @@ void FormationMomentumObserver::update(
   initialized_ = (enable_force_observer_ || enable_torque_observer_) &&
                  force_ready && torque_ready;
 
-  // ========== Publish all debug topics ==========
   publishDebug(ros::Time::now(), residual, residual_torque);
 
   // Publish the exact known input used by the observer for verification.

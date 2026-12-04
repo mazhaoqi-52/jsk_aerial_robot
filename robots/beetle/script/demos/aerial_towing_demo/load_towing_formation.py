@@ -17,14 +17,12 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import String, UInt8
 from tf.transformations import euler_from_quaternion
 
-# Add parent paths for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 valve_demo_dir = os.path.join(current_dir, '../valve_rotation_demo')
 sys.path.insert(0, valve_demo_dir)
 sys.path.insert(0, os.path.join(current_dir, '../..'))
 sys.path.insert(0, os.path.join(current_dir, '..'))
 
-# Reuse components from valve rotation demo
 from valve_rotation_formation_clean import (
     FormationSingleUAVStateBase,
     FormationUtils,
@@ -45,14 +43,8 @@ HOOK_POSITION_TOLERANCE = 0.030  # 30mm tolerance for hook convergence (formatio
 TOWING_DISTANCE = 0.6    # towing distance (m), overridden by ~towing_distance param
 TOWING_MAX_FORCE = 5.0   # max adaptive force (N), overridden by ~towing_force param
 # Approach height above box top for entering the load area.
-# Default is 50mm. Tune as needed; with box_top_z=0.65m:
-# - offset 0.15 -> approach 0.80m
-# - offset 0.18 -> approach 0.83m
 APPROACH_HEIGHT_OFFSET = 0.18
-# XY-transit clearance above box top - used as a SAFETY FLOOR for the
-# horizontal-transit phase and the disengage-ascent phase. Acts as a hard lower
-# bound on the transit Z target so even if takeoff_height is set low or the EE
-# drifts down during XY motion, the formation still clears the box.
+# Minimum height above the box during horizontal transit and disengagement.
 TRANSIT_CLEARANCE_OFFSET = 0.30
 
 # Feedforward wrench should be shifted from the virtual EE reference to the
@@ -181,7 +173,6 @@ class LinearTowingTrajectoryGenerator:
         """
         self.start_pos = np.array(start_pos)
         self.towing_direction = np.array(towing_direction)
-        # Normalize direction
         norm = np.linalg.norm(self.towing_direction[:2])
         if norm > 0.001:
             self.towing_direction = self.towing_direction / norm
@@ -193,14 +184,12 @@ class LinearTowingTrajectoryGenerator:
         self.dt = 1.0 / control_rate
         self.max_force = max_force
 
-        # State variables
         self.current_distance = 0.0
         self.current_load_distance = 0.0
         self.current_velocity = 0.0
         self.target_pos = self.start_pos.copy()
         self.load_start_pos = None
 
-        # Velocity ramp-up parameters
         self.ramp_up_distance = 0.05  # 50mm ramp-up zone
         self.ramp_down_distance = 0.05  # 50mm ramp-down zone
 
@@ -301,7 +290,6 @@ class LinearTowingTrajectoryGenerator:
         self.force_guard_state = "nominal"
         self.task_weight_scale = 1.0
 
-        # Performance monitoring
         self.start_time = rospy.Time.now().to_sec()
         self.last_update_time = self.start_time
         self.stall_counter = 0
@@ -417,7 +405,6 @@ class LinearTowingTrajectoryGenerator:
         measurement_dt = max(actual_dt, 1e-3)
         control_dt = min(measurement_dt, 0.1)
 
-        # Calculate current end-effector distance traveled
         displacement = np.array(current_pos) - self.start_pos
         self.current_distance = np.dot(displacement[:2], self.towing_direction[:2])
 
@@ -578,7 +565,6 @@ class LinearTowingTrajectoryGenerator:
                              f"vel={self.motion_velocity*1000:.0f}mm/s, "
                              f"ff={self.current_force:.1f}N")
 
-        # Update target position
         target_distance_increment = self.current_velocity * control_dt
         new_target_distance = min(
             self.target_distance,
@@ -1195,7 +1181,6 @@ class ApproachLoadState(TowingStateBase):
         # Calculate target yaw: facing into the box (opposite of approach direction)
         target_yaw = math.atan2(-approach_dir[1], -approach_dir[0])
 
-        # Get current state
         current_pos = self.get_end_effector_position()
         if current_pos is None:
             rospy.logerr("Cannot get current end-effector position")
@@ -1559,7 +1544,6 @@ class RetractAndHookState(TowingStateBase):
             rospy.logerr("Cannot get current position")
             return 'failed'
 
-        # Slow horizontal retraction
         success = self.active_position_convergence(
             hook_pos, target_yaw=hook_yaw,
             pos_thresh=HOOK_POSITION_TOLERANCE, yaw_thresh=0.05, timeout=15.0,
@@ -1576,7 +1560,6 @@ class RetractAndHookState(TowingStateBase):
         rospy.loginfo("Verifying hook contact...")
         rospy.sleep(1.0)
 
-        # Stabilize
         self.active_stabilization_wait(hook_pos, hook_yaw, duration=2.0)
         settled_hook_pos = self.get_end_effector_position()
         if settled_hook_pos is None:
@@ -1635,13 +1618,7 @@ class RetractAndHookState(TowingStateBase):
         # Towing direction is same as approach direction (pulling outward)
         towing_direction = approach_dir.copy()
 
-        # Disable pitch compensation during towing to avoid wrench_comp Z-drift.
-        # Root cause: C++ momentum observer detects body-frame drag force during towing.
-        # At pitch -1.5 deg, body-X force (5N) couples ~131mN into world-Z through rotation.
-        # This Z component flows: wrench_comp -> I_reconfig_acc -> pid_FZ -> I_comp_Fz ->
-        # pid_Z.setICompTerm -> monotonic Z-PID I-term accumulation -> upward drift.
-        # With pitch compensation ON, the mocap-based observation amplifies this coupling.
-        # Theoretical pitch effect on EE position is only ~2mm, much less than the 7mm drift.
+        # Disable pitch compensation while towing to prevent drag feedback from accumulating in the Z integral.
         self.formation_adapter.set_pitch_compensation(False)
 
         userdata.towing_start_position = towing_start_pos
@@ -1821,8 +1798,6 @@ class TowingWithFeedforwardState(TowingStateBase):
     def execute(self, userdata):
         rospy.loginfo("=== Towing With Feedforward State ===")
 
-        # Pitch compensation is DISABLED in RetractAndHookState to avoid wrench_comp Z-drift
-
         start_pos = userdata.towing_start_position
         towing_dir = userdata.towing_direction
         maintain_yaw = userdata.hook_yaw
@@ -1861,11 +1836,8 @@ class TowingWithFeedforwardState(TowingStateBase):
             max_force=TOWING_MAX_FORCE
         )
 
-        # Note: We rely on the low-level PID controller (BeetleControl.yaml)
-        # for Z-axis stabilization. The controller has d_gain=5.0 which provides
-        # damping to suppress oscillation. We only provide position targets.
+        # The low-level Z PID stabilizes altitude throughout the tow.
 
-        # Towing control loop
         towing_start_time = rospy.Time.now().to_sec()
         ABSOLUTE_MAX_TIME = 180.0 # safety net: 3 minutes absolute max
         control_rate = rospy.Rate(25)  # 25Hz
@@ -1879,15 +1851,9 @@ class TowingWithFeedforwardState(TowingStateBase):
             f"{trajectory_gen.stall_min_force:.1f}N, "
             f"absolute max: {ABSOLUTE_MAX_TIME:.0f}s)...")
 
-        # PI compensator REMOVED: testing showed it was counterproductive.
-        # When EE is below target (z_err>0), integral saturates negative, pushes Z target UP,
-        # UAV spends control effort climbing instead of pushing horizontally -> can't tow.
-        # Z-axis stabilization is handled by C++ Z-PID (p=8, d=5) alone.
-
         while not rospy.is_shutdown():
             elapsed = rospy.Time.now().to_sec() - towing_start_time
 
-            # Get current state
             current_pos = self.get_end_effector_position()
             current_yaw = self.get_end_effector_yaw()
             load_pos = self.get_load_position()
@@ -1904,7 +1870,6 @@ class TowingWithFeedforwardState(TowingStateBase):
             rpy_result = self.beetle.getAssemblyRPY()
             z_err_for_guard = trajectory_gen.target_pos[2] - current_pos[2]
 
-            # Update trajectory
             state_info = trajectory_gen.update_state(
                 current_pos, load_pos, rpy_result, z_err_for_guard,
                 load_measurement_valid=load_measurement_valid)
@@ -1940,7 +1905,6 @@ class TowingWithFeedforwardState(TowingStateBase):
                     state_info['breakaway_detected'])
                 return 'timeout'
 
-            # Stall warning (throttled to avoid log spam)
             if state_info['stall_counter'] > 0:
                 rospy.logwarn_throttle(
                     5.0,
@@ -1954,7 +1918,6 @@ class TowingWithFeedforwardState(TowingStateBase):
                     f"{trajectory_gen.stall_min_force:.1f}N "
                     f"(current={state_info['current_force']:.1f}N)")
 
-            # Generate and execute target
             target_state = trajectory_gen.generate_target_state(maintain_yaw)
             unified_mode = self.beetle.isUnifiedMode()
             if unified_mode:
@@ -2011,7 +1974,6 @@ class TowingWithFeedforwardState(TowingStateBase):
                 linear_vel=target_state['linear_velocity']
             )
 
-            # ---- Publish desired external wrench via BeetleInterface ----
             ff_world = target_state['force']
             ff_force, ff_torque, ff_frame = (
                 self._build_towing_wrench_command(ff_world))
@@ -2252,7 +2214,6 @@ class DisengageAndReturnState(TowingStateBase):
         current_pos = self.get_end_effector_position()
         return_target = (start_pos[0], start_pos[1], start_pos[2])
 
-        # Use streaming polynomial trajectory for smooth return
         traj_desc = self.generate_polynomial_trajectory(
             start_pos=current_pos,
             target_pos=return_target,
@@ -2403,49 +2364,41 @@ def main():
     log_towing_preflight(module_ids, real_machine, simulation)
 
     try:
-        # Create SMACH state machine
         sm = smach.StateMachine(outcomes=['success', 'failure'])
 
         with sm:
-            # Step 1: Initialize towing task
             # (Assembly and mode switching done manually before launching this script)
             smach.StateMachine.add('TOWING_INITIALIZE',
                                    TowingInitializeState(),
                                    transitions={'succeeded': 'APPROACH_LOAD',
                                                'failed': 'failure'})
 
-            # Step 3: Approach load box
             smach.StateMachine.add('APPROACH_LOAD',
                                    ApproachLoadState(),
                                    transitions={'succeeded': 'DESCEND_AND_INSERT',
                                                'failed': 'failure'})
 
-            # Step 4: Descend and insert
             smach.StateMachine.add('DESCEND_AND_INSERT',
                                    DescendAndInsertState(),
                                    transitions={'succeeded': 'RETRACT_AND_HOOK',
                                                'failed': 'failure'})
 
-            # Step 5: Retract and hook
             smach.StateMachine.add('RETRACT_AND_HOOK',
                                    RetractAndHookState(),
                                    transitions={'succeeded': 'TOWING_WITH_FEEDFORWARD',
                                                'failed': 'failure'})
 
-            # Step 6: Tow with feedforward
             smach.StateMachine.add('TOWING_WITH_FEEDFORWARD',
                                    TowingWithFeedforwardState(),
                                    transitions={'succeeded': 'DISENGAGE_AND_RETURN',
                                                'failed': 'failure',
                                                'timeout': 'DISENGAGE_AND_RETURN'})
 
-            # Step 7: Disengage and return
             smach.StateMachine.add('DISENGAGE_AND_RETURN',
                                    DisengageAndReturnState(),
                                    transitions={'succeeded': 'success',
                                                'failed': 'failure'})
 
-        # Execute state machine
         rospy.loginfo("Starting Formation Load Towing state machine...")
         outcome = sm.execute()
         rospy.loginfo(f"Formation Load Towing completed with outcome: {outcome}")

@@ -1,25 +1,8 @@
 #!/usr/bin/env python
-"""ROS-free adaptive push/tow force manager.
+"""Adapt push force from measured advance (m) and elapsed time (s).
 
-Captures the core mocap-feedback force behavior of the aerial-towing
-feedforward controller so it can be shared and unit-tested offline:
-
-  - ramp the feedforward force up while the object has not broken away
-    (has not started moving);
-  - treat early motion as a candidate, confirm breakaway only after both
-    distance and speed thresholds are met, then adapt force from velocity
-    error while retaining a contact-force floor until motion is stable;
-  - if the force is already high but the object still does not move, count
-    consecutive stall windows and raise an abort (the object is effectively
-    fixed -> the push degrades to a static force test).
-
-Deliberately free of ROS: time is passed in as ``dt``, configuration is plain
-arguments, and it returns a diagnostics dict instead of logging. The caller
-feeds the measured ``advance`` (progress along the push direction, in metres,
->= 0) each tick and applies the returned force magnitude.
-
-This is derived from LinearTowingTrajectoryGenerator (aerial towing); the plan
-is to fold towing onto this shared core once it is proven.
+Confirm breakaway using distance and speed before relieving contact force.
+Consecutive high-force stall windows trigger an abort.
 """
 
 from demo_common import low_pass_update, velocity_error_adjustment

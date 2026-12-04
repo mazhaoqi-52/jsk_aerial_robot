@@ -38,11 +38,9 @@ class SimplifiedMotionController:
         """
         self.beetle = beetle_interface
         
-        # Basic control parameters
         self.position_tolerance = rospy.get_param("~position_tolerance", 0.02)
         self.yaw_tolerance = rospy.get_param("~yaw_tolerance", 0.05236)  # 3°
         
-        # Trajectory execution parameters
         self.default_timeout = rospy.get_param("~default_timeout", 30.0)
         self.waypoint_interval = rospy.get_param("~waypoint_interval", 0.1)  # 100ms
         
@@ -53,7 +51,6 @@ class SimplifiedMotionController:
         self.rotation_active = False
         self.disengagement_active = False
         
-        # Control state management
         self.control_active = False
         self.trajectory_active = False
         self.pid_active = False
@@ -110,7 +107,6 @@ class SimplifiedMotionController:
             
             rospy.loginfo(f"Moving to waypoint {i+1}/{len(waypoints)}: {waypoint}")
             
-            # Use BeetleInterface's goPoseWaitConvergence
             success = self.beetle.goPoseWaitConvergence(
                 target_pos=[waypoint[0], waypoint[1], waypoint[2]],
                 target_yaw=target_yaw,
@@ -144,7 +140,6 @@ class SimplifiedMotionController:
         
         rospy.loginfo(f"Executing velocity/acceleration trajectory to {target_position}")
         
-        # Use BeetleInterface's goPoseWaitConvergence
         success = self.beetle.goPoseWaitConvergence(
             target_pos=target_position,
             target_yaw=target_yaw,
@@ -180,7 +175,6 @@ class SimplifiedMotionController:
         
         rospy.loginfo(f"Executing smooth trajectory from {start_pos} to {end_pos}")
         
-        # Generate waypoints along the trajectory
         num_waypoints = max(5, int(duration / self.waypoint_interval))
         waypoints = []
         yaw_targets = []
@@ -188,7 +182,6 @@ class SimplifiedMotionController:
         for i in range(num_waypoints + 1):
             t = float(i) / num_waypoints
             
-            # Linear interpolation for position
             waypoint = [
                 start_pos[0] + t * (end_pos[0] - start_pos[0]),
                 start_pos[1] + t * (end_pos[1] - start_pos[1]),
@@ -201,7 +194,6 @@ class SimplifiedMotionController:
             target_yaw = start_yaw + t * yaw_diff
             yaw_targets.append(target_yaw)
         
-        # Execute the trajectory
         return self.execute_progressive_precision_trajectory(
             waypoints, yaw_targets, timeout=timeout
         )

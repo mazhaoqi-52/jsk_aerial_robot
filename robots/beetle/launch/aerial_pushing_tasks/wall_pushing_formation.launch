@@ -1,6 +1,5 @@
 <?xml version="1.0"?>
 <launch>
-  ###########  launch config  ###########
   <arg name="real_machine" default="False"/>
   <arg name="simulation"   default="True"/>
   <arg name="pushing_executable" default="wall_pushing_formation.py"/>
@@ -76,7 +75,6 @@
     <arg name="use_wall_mocap" value="$(arg use_wall_mocap)"/>
   </include>
 
-  ###########  Parameters  ###########
   <arg name="push_direction" default="+x"
        doc="auto, +x, -x, +y, -y, or a comma-separated vector"/>
   <arg name="auto_align" default="false"
@@ -141,7 +139,6 @@
        doc="Dynamic push: advance the wall this far along push_dir (m). 0 = static force test. A fixed wall stays a static test; a movable wall is pushed. The advance timeout is auto-computed from the ramp time, distance and target velocity."/>
   <arg name="retreat_after_push" default="true"/>
   <arg name="retreat_distance" default="0.20"/>
-  ###########  Demo  ###########
   <node name="$(arg pushing_node_name)" pkg="beetle" type="$(arg pushing_executable)"
         output="screen">
     <param name="module_ids"               value="$(arg module_ids)"/>

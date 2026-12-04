@@ -1,22 +1,6 @@
 // -*- mode: c++ -*-
-// Formation-level momentum observer for assembled beetle formation.
-//
-// Design rationale:
-//   - Separate class from single-module observer (different semantics)
-//   - Uses formation mass/inertia, not single-module parameters
-//   - Observer input = existing PC-side allocation-model wrench (A * f)
-//   - The input is about the formation CoG in the virtual CoG control frame
-//   - It is not measured or reconstructed rotor thrust
-//
-// Version 1 (Phase U2):
-//   - 3D external force estimation only (no torque)
-//   - Publishes estimator diagnostics
-//
-// Version 2 (Phase U3):
-//   - Full 6D wrench estimation (force + torque)
-//   - BeetleController may optionally apply low-gain downstream feedback
-//
-// The observer itself remains estimator-only.
+// Estimates the external formation wrench from momentum and the PC allocation model (A * f).
+// The input is referenced to the formation CoG and expressed in the virtual CoG axes.
 
 #pragma once
 
@@ -90,7 +74,7 @@ public:
   /** @brief Get estimated external force in virtual CoG frame [N] (LPF-filtered). */
   Eigen::Vector3d getEstExternalForceCog() const { return last_cog_rot_.transpose() * est_ext_force_w_filt_; }
 
-  /** @brief Get estimated external torque in virtual CoG frame [N·m] (LPF-filtered, V2). */
+  /** @brief Filtered external torque in virtual CoG axes [N·m]. */
   Eigen::Vector3d getEstExternalTorqueCog() const { return est_ext_torque_cog_filt_; }
 
   /** @brief Get raw (pre-LPF) estimated external torque in virtual CoG frame [N·m]. */
@@ -138,7 +122,7 @@ private:
   Eigen::Vector3d est_ext_force_w_;          // estimated external force in world frame
   bool prev_linear_momentum_valid_;
 
-  // V2: angular momentum observer (placeholder, zeroed in V1)
+  // Angular momentum in the virtual CoG frame.
   Eigen::Vector3d init_angular_momentum_;    // p_ang(t=0)
   Eigen::Vector3d integrate_term_torque_;    // accumulated integral for torque channel
   Eigen::Vector3d est_ext_torque_cog_;       // estimated external torque in virtual CoG frame
@@ -152,11 +136,10 @@ private:
   // Last rotation matrix (cached for body↔world conversion)
   Eigen::Matrix3d last_cog_rot_;
 
-  // ---- Observer gains ----
   // Diagonal gain matrix K_obs: higher = faster response but more noise.
   // Recommended starting point: 3–5 for force, 2–3 for torque.
   double force_observer_gain_;
-  double torque_observer_gain_;  // V2: not used in V1
+  double torque_observer_gain_;
 
   // ---- Output LPF on force estimate ----
   // Applied AFTER computing raw estimate; internal feedback still uses raw value.
@@ -170,15 +153,14 @@ private:
   bool   est_torque_lpf_initialized_;         // false until first update
   Eigen::Vector3d est_ext_torque_cog_filt_;   // LPF-smoothed torque estimate
 
-  // ---- Enable flags ----
-  bool enable_force_observer_;   // V1: default true
-  bool enable_torque_observer_;  // V2: default false (placeholder)
+  bool enable_force_observer_;
+  bool enable_torque_observer_;
 
   // ---- ROS publishers (debug-only) ----
-  ros::Publisher est_ext_torque_cog_pub_;      // geometry_msgs/Vector3Stamped (V2)
+  ros::Publisher est_ext_torque_cog_pub_;  // geometry_msgs/Vector3Stamped
   ros::Publisher est_ext_wrench_pub_;          // geometry_msgs/WrenchStamped (full 6D)
   ros::Publisher observer_residual_pub_;       // geometry_msgs/Vector3Stamped (force residual)
-  ros::Publisher observer_residual_torque_pub_; // geometry_msgs/Vector3Stamped (torque residual, V2)
+  ros::Publisher observer_residual_torque_pub_;  // geometry_msgs/Vector3Stamped (torque residual)
   ros::Publisher allocated_wrench_input_pub_;   // geometry_msgs/WrenchStamped (input for verification)
 
   // ---- Internal helpers ----

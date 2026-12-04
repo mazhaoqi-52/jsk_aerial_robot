@@ -76,11 +76,8 @@ namespace aerial_robot_control
     bool setUnifiedModeCb(std_srvs::SetBool::Request &req, std_srvs::SetBool::Response &res);
     int unified_transition_count_;    // frame counter since last mode switch (for high-freq diag)
 
-    // v4 architecture — seed_bucket / z_integral_freeze / z_ki_boost machinery removed.
-    // LF↔unified switching uses a pure de-gravity bumpless transfer in initUnifiedMode():
-    // i_new = i_old - gravity_ff_cog. No per-N seed lookup, no integral freeze, no Ki boost.
-    // Unified roll/pitch keeps the spinal as the high-rate P+D owner, while
-    // the formation allocator receives only the slow PC I-term as a soft target.
+    // On entry from hover, subtract explicit gravity feedforward from Z integral.
+    // Spinal owns roll/pitch P+D; the PC integral supplies the slow allocation target.
 
     bool yaw_in_allocation_;   // true: yaw enters QP/allocation, false: yaw uses spinal-only channel
     bool unified_towing_debug_log_;
@@ -193,10 +190,8 @@ namespace aerial_robot_control
     //   QP locally; desired_wrench is the explicit formation-level task and
     //   observer_feedback_wrench is a separate low-weight residual task.
     // desired_wrench_weights : QP task weights paired with desired_wrench.
-    // leader_target_* / final_target_baselink  : Phase B — drives the
-    //   follower's target_pos/_vel/_acc/_rpy/_omega/_ang_acc via rigid-formation
-    //   kinematics inside runUnifiedControlCommon() while keeping PID attitude
-    //   and physical baselink tilt separate.
+    // Followers derive their setpoints from the leader using rigid-body kinematics.
+    // PID attitude and physical baselink tilt are distinct references.
     Eigen::VectorXd unified_reference_wrench_acc_;
     Eigen::VectorXd unified_reference_desired_wrench_;
     Eigen::VectorXd unified_reference_desired_wrench_weights_;

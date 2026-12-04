@@ -74,9 +74,6 @@ install(DIRECTORY script
   USE_SOURCE_PERMISSIONS
 )
 
-# catkin_install_python(PROGRAMS script/beetle/kondo_control.py
-#   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
-#   )
 catkin_install_python(PROGRAMS
   script/demos/valve_rotation_demo/valve_rotation_smach_test.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
@@ -105,11 +102,7 @@ catkin_install_python(PROGRAMS
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-# ---- Unit test for the unified-mode allocation QP ----
-# Run under rostest so an auto-launched roscore satisfies the ROS logging /
-# NodeHandle calls that beetle_unified_controller.cpp's transitive dependencies
-# pull in (otherwise they block retrying to contact a master). The test itself
-# exercises only the allocation math via a friend fixture; no hardware needed.
+# rostest provides the ROS master required by the allocation fixture's NodeHandle.
 if(CATKIN_ENABLE_TESTING)
   find_package(rostest REQUIRED)
   add_rostest_gtest(test_unified_allocation

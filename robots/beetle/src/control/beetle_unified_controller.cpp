@@ -1,8 +1,3 @@
-// Unified controller for assembled beetle formation.
-// PC outer loop (40Hz): 6-DOF PID + formation-wide pseudoinverse allocation.
-// Spinal inner loop (1000Hz): P+D attitude tracking per-motor.
-// PC retains I-term only for roll/pitch.
-
 #include <beetle/control/beetle_unified_controller.h>
 #include <OsqpEigen/OsqpEigen.h>
 #include <tf_conversions/tf_kdl.h>
@@ -423,11 +418,7 @@ bool BeetleUnifiedController::lookupModuleOffsetFromLeader(
     std::string module_cog_frame = navigator_->getMyName() + std::to_string(module_id) + "/cog";
     geometry_msgs::TransformStamped tf_stamped =
         navigator_->getTfBuffer().lookupTransform(leader_cog_frame, module_cog_frame, ros::Time(0));
-    // The TF translation is expressed in the leader's virtual CoG axes.  All
-    // formation/allocation geometry is rigid-body geometry, so convert it to
-    // the common physical baselink axes before latching it.  RobotModel uses
-    // R_world_cog = R_world_baselink * R_desire^-1, hence
-    // r_baselink = R_desire^-1 * r_cog.
+    // TF reports offsets in virtual CoG axes. Store them in physical baselink axes: r_body = R_desire^-1 * r_cog.
     const KDL::Vector offset_cog(tf_stamped.transform.translation.x,
                                  tf_stamped.transform.translation.y,
                                  tf_stamped.transform.translation.z);
@@ -501,10 +492,7 @@ bool BeetleUnifiedController::updateFormationGeometry()
   std::vector<int> assembled_ids = navigator_->getAssemblyIds();
   if (assembled_ids.empty()) return false;
 
-  // ε-fix: reuse the latched module offsets while the assembled-IDs set is unchanged.
-  // Re-running lookupTransform per cycle introduced ~10 cm Z drift in cog_offset
-  // under sustained tilt (real-hw pitch=0.4). Geometry is structurally constant
-  // for a given assembled set; mass/inertia may update without relatching TF.
+  // Latch rigid offsets while membership is unchanged. Mass and inertia can update independently.
   uint64_t model_revision = 0;
   {
     std::lock_guard<std::mutex> lock(module_model_mutex_);
@@ -553,10 +541,7 @@ bool BeetleUnifiedController::updateFormationGeometry()
   formation_inertia_ = computeFormationInertia(assembled_ids, formation_cog_offset_);
   cached_assembled_ids_ = assembled_ids;  // ε-fix: latch
   cached_module_model_revision_ = model_revision;
-  // Geometry actually changed → spinals' one-shot torque_alloc_inv + cascade
-  // gains are stale. Re-arm so computeUnifiedAllocation() will re-send this
-  // cycle (leader). Followers detect via getFormationRevision() bump from the
-  // BeetleController side.
+  // Re-send cascade gains and the allocation matrix when geometry changes. Followers observe the revision counter.
   cascade_alloc_sent_ = false;
   ROS_INFO("[UnifiedCtrl] Formation geometry latched for assembled_ids=[%s] "
            "N=%d cog_offset=(%.4f,%.4f,%.4f) mass=%.3f",
@@ -596,7 +581,6 @@ bool BeetleUnifiedController::computeUnifiedAllocation(
 
   int N = assembled_ids.size();
 
-  // Update formation geometry
   if (!updateFormationGeometry()) {
     diagnostics.reason = "geometry_update_failed";
     ROS_WARN_THROTTLE(1.0,
@@ -635,7 +619,6 @@ bool BeetleUnifiedController::computeUnifiedAllocation(
     return false;
   }
 
-  // Pseudoinverse
   integrated_map_inv_ = aerial_robot_model::pseudoinverse(integrated_map_);
 
   // Split: rotational part (last 3 cols) for torque_allocation_matrix_inv
@@ -848,21 +831,9 @@ bool BeetleUnifiedController::computeUnifiedAllocation(
       integrated_map_inv_ * (control_wrench_acc + task_wrench_acc + feedback_wrench_acc);
   publishAllocationPwmPredictions(target_vectoring_f_, pinv_vectoring_f, assembled_ids);
 
-  // Target attitude for spinal inner loop is the operator's commanded attitude
-  // (navigator->target_rpy_), NOT atan2(target_acc) derived from XY-PID.
-  //
-  // Rationale: unified mode is fully-actuated — gimbal vectoring already produces
-  // body-x/y acceleration via the 6-DOF allocation, so the cascade must NOT also
-  // tilt the body to generate that same acceleration (double-actuation positive
-  // feedback). Real-hw log (pitch≈0.4 hover) showed the atan2 path coupled with
-  // XY-PID drove monotonic pitch divergence; outer PITCH-I wound up to +5 N·m
-  // without ever correcting the body angle. See gimbalrotor_controller.cpp
-  // fully-actuated branch for the equivalent pattern.
-  // (Per-frame value is latched by BeetleController after follower leader-reference override.)
+  // Spinal tracks the commanded attitude. Gimbal vectoring already supplies the horizontal acceleration.
 
-  // Compute candidate yaw term for spinal yaw reconstruction.
-  // When yaw already participates in unified allocation, do NOT reconstruct the
-  // same yaw command again on spinal, otherwise the yaw effect is applied twice.
+  // Suppress Spinal yaw reconstruction when allocation already includes the yaw command.
   if (yaw_in_allocation_) {
     candidate_yaw_term_ = 0.0;
   } else {
@@ -876,7 +847,6 @@ bool BeetleUnifiedController::computeUnifiedAllocation(
     candidate_yaw_term_ = yaw_pid_raw * max_yaw_scale;
   }
 
-  // Extract per-rotor scalar thrust + gimbal angles (for debug/visualization)
   extractThrustAndGimbal(target_vectoring_f_, assembled_ids);
   publishGimbalTracking(assembled_ids);
   if (N > 1 && diagnostics.interface_model_valid) {
@@ -901,17 +871,8 @@ bool BeetleUnifiedController::computeUnifiedAllocation(
                     control_wrench_acc(4) + task_wrench_acc(4),
                     control_wrench_acc(5) + task_wrench_acc(5));
 
-  // ---- One-shot deferred cascade setup ----
-  // sendCascadeSetup() at mode switch runs BEFORE computeUnifiedAllocation(),
-  // so integrated_map_inv_rot_ is still empty at that point. The allocation
-  // matrix send silently fails, leaving spinal with the OLD independent-mode
-  // matrix. thrustGainMapping() then maps cascade gains through the wrong
-  // matrix → roll/pitch P/D ≈ 0 → pitch divergence.
-  //
-  // Fix: on the FIRST successful computation of integrated_map_inv_rot_,
-  // resend the allocation matrix followed by cascade gains to this module's spinal.
-  // Order matters: matrix first, then gains, so thrustGainMapping() uses
-  // the correct matrix when processing the new gains.
+  // The rotational inverse is available only after the first successful solve. Send it before cascade gains
+  // so Spinal maps the gains using the formation geometry.
   if (!cascade_alloc_sent_ && integrated_map_inv_rot_.rows() > 0 && has_cascade_gain_cache_) {
     bool matrix_sent = sendTorqueAllocationMatrixInvLocked();
     if (matrix_sent) {
@@ -1433,12 +1394,7 @@ double BeetleUnifiedController::getAllocationThrustLimit() const
     limit = std::min(configured_limit, predicted_limit);
   }
 
-  // Formation consensus: min over the own PUBLISHED (quantized) limit and the
-  // assembled peers' published limits, so every module's QP copy solves with
-  // the same actuator bounds. A stale peer value is still applied (holding the
-  // last known bound preserves consistency better than reverting to a local
-  // one) but warned about, since prolonged staleness means the peer's battery
-  // sag is no longer tracked.
+  // Use the minimum published thrust limit across the formation. Retain a stale peer limit and warn about battery sag.
   if (!navigator_) return limit;
   const std::vector<int> assembled_ids = navigator_->getAssemblyIds();
   const int my_id = navigator_->getMyID();
@@ -1628,14 +1584,12 @@ bool BeetleUnifiedController::buildAllocationConstraints(
       int fx_idx = rotor_coef_ * i;      // f_x index
       int fz_idx = rotor_coef_ * i + 1;  // f_z index
 
-      // Row: cos_limit * f_x + sin_limit * f_z ≥ 0
       C_trips.emplace_back(row, fx_idx, cos_limit);
       C_trips.emplace_back(row, fz_idx, sin_limit);
       lb(row) = 0.0;
       ub(row) = OsqpEigen::INFTY;
       row++;
 
-      // Row: -cos_limit * f_x + sin_limit * f_z ≥ 0
       C_trips.emplace_back(row, fx_idx, -cos_limit);
       C_trips.emplace_back(row, fz_idx, sin_limit);
       lb(row) = 0.0;
@@ -1802,35 +1756,8 @@ bool BeetleUnifiedController::solveFullVectorQP(
     const Eigen::VectorXd& interface_required_wrench,
     Eigen::VectorXd& vectoring_f_out)
 {
-  // Full-vector QP: decision variables are all force components f ∈ R^{n_cols}.
-  // For 1-DOF gimbal: each rotor contributes 2 variables [f_x, f_z].
-  //
-  // Objective:  min_f  0.5 * f' * P * f + q' * f
-  //   where w_des = w_control + w_task + w_feedback,
-  //         W_eff is a single per-axis wrench-tracking weight (alloc_wrench_weights_);
-  //         task/feedback weights only select hard-band rows, not soft tracking.
-  //         P = A'W_eff A + effort + R + optional rate/lateral-rate terms,
-  //         q = -A'W_eff*w_des - R*f_ref - smoothness refs.
-  //         Active task-priority rows additionally get hard bands around
-  //         w_control+w_task; they keep their W_eff soft tracking toward w_des,
-  //         so the band acts as guaranteed rails while the soft term places the
-  //         solution inside it (and w_feedback stays effective on those rows).
-  //
-  // This separates stabilization/control tracking, explicit task feedforward,
-  // and low-weight formation-observer residual feedback.
-  //
-  // Constraints (all linear, OSQP-compatible):
-  //   Per rotor i (rotor_coef=2, gimbal_dof=1):
-  //     (a) Gimbal angle:  cos(θ_max)*f_x + sin(θ_max)*f_z ≥ 0   (angle ≥ -θ_max)
-  //                       -cos(θ_max)*f_x + sin(θ_max)*f_z ≥ 0   (angle ≤ +θ_max)
-  //     (b) Thrust magnitude: inner polygon approximation of sqrt(f_x^2+f_z^2) ≤ T_max
-  //     (c) Component bounds: -T_max ≤ f_x ≤ T_max,  0 ≤ f_z ≤ T_max
-  //   Optional:
-  //     (d) Optional component rate bounds: |f - f_prev| ≤ Δf_max
-  //     (e) Optional gimbal direction bounds: θ ∈ [θ_prev - Δθ, θ_prev + Δθ]
-  //     (f) Interface bounds: -w_bar ≤ d - D*f ≤ w_bar
-  //     (g) Task-priority bands: active task rows must remain near w_control+w_task
-  //     (h) Priority bands: selected 6D wrench rows must remain near target
+  // Track control + task + observer feedback in acceleration space. Hard task bands are centered on
+  // control + task; the soft tracking term keeps feedback effective within each band.
 
   const int n_cols = alloc_matrix.cols();
   if (n_cols == 0 || rotor_coef_ == 0 || n_cols % rotor_coef_ != 0) {
@@ -1894,11 +1821,7 @@ bool BeetleUnifiedController::solveFullVectorQP(
                       alloc_t_max_, predictThrustLimit());
     return false;
   }
-  // Gimbal-angle constraint coefficients. Use (cos, sin) rather than (1, tan):
-  // tan(theta_max) -> 1.6e16 as theta_max -> pi/2 (the default 90 deg limit),
-  // which makes that constraint row astronomically scaled and wrecks the QP
-  // conditioning. cos/sin stays bounded in [0,1] and is the same constraint
-  // (multiply f_x + tan(theta)*f_z >= 0 by cos(theta) >= 0 for theta in [0,pi/2]).
+  // Use sine and cosine for the gimbal bounds so the constraint rows stay well-conditioned near 90 degrees.
   const double cos_limit = std::cos(alloc_gimbal_limit_rad_);
   const double sin_limit = std::sin(alloc_gimbal_limit_rad_);
   if (!std::isfinite(cos_limit) || !std::isfinite(sin_limit)) {
@@ -1907,7 +1830,6 @@ bool BeetleUnifiedController::solveFullVectorQP(
     return false;
   }
 
-  // --- Count constraints ---
   // For rotor_coef == 2:
   //   2 gimbal angle rows + thrust polygon rows + 2 component-bound rows per rotor
   int n_gimbal_rows = (rotor_coef_ == 2) ? 2 * n_rotors : 0;
@@ -1993,19 +1915,7 @@ bool BeetleUnifiedController::solveFullVectorQP(
                       n_direction_rate_rows + n_interface_rows +
                       n_task_priority_rows + n_priority_rows;
 
-  // Single per-axis wrench-tracking weight on the composed target w_des.
-  // Task/feedback weights only gate which rows are promoted to hard bands
-  // (below); they no longer scale the soft tracking, so the per-axis weight is
-  // a deliberate priority rather than a function of how many sources contribute.
-  //
-  // Hard-banded task rows KEEP their soft tracking weight: the band is a
-  // guaranteed corridor, the soft term places the solution inside it. Zeroing
-  // the weight here (previous behavior) had two defects observed in the
-  // 2026-07-03 pushing log: (a) w_feedback was silently dropped on banded rows
-  // (it is in w_des but not in the band center), and (b) with no pull toward
-  // the target, the effort/rate costs dragged the solution to the band's lower
-  // edge, under-delivering the contact force by exactly the tolerance
-  // (task_prio_res pinned at 0.350 for the whole ramp).
+  // Keep soft tracking active inside hard task bands so feedback can move the solution away from a band edge.
   Eigen::VectorXd tracking_weights = wrench_weights;
   Eigen::MatrixXd tracking_weight_diag = tracking_weights.asDiagonal();
   Eigen::MatrixXd P_dense =
@@ -2098,7 +2008,6 @@ bool BeetleUnifiedController::solveFullVectorQP(
     return false;
   }
 
-  // --- Build sparse matrices ---
   Eigen::SparseMatrix<double> P_sparse(n_cols, n_cols);
   {
     std::vector<Eigen::Triplet<double>> P_trips;
@@ -2148,7 +2057,6 @@ bool BeetleUnifiedController::solveFullVectorQP(
         }
       };
 
-  // --- Init or update solver ---
   const bool same_dimensions =
       (qp_n_vars_ == n_cols && qp_n_constraints_ == n_constraints);
   const bool same_pattern =
@@ -2230,7 +2138,6 @@ bool BeetleUnifiedController::solveFullVectorQP(
     }
   }
 
-  // --- Solve ---
   if (!qp_solver_->solve()) {
     ROS_WARN_THROTTLE(
         1.0,
@@ -2699,11 +2606,7 @@ void BeetleUnifiedController::sendCascadeGains(
     double pitch_p, double pitch_i, double pitch_d,
     double yaw_d)
 {
-  // Send torque-level P/I/D gains to this module's spinal.
-  // Using motors.resize(1) → spinal stores as torque_{p,i,d}_gain and runs
-  // thrustGainMapping() to compute per-motor gains using the
-  // torque_allocation_matrix_inv.
-  // v5: PC owns roll/pitch I and passes zero roll_i/pitch_i to spinal.
+  // A single torque-gain entry asks Spinal to map P/D gains through its allocation inverse. PC supplies roll/pitch I.
   int module_id = navigator_->getMyID();
   if (!module_rpy_gain_pubs_.count(module_id)) {
     ROS_WARN_THROTTLE(1.0, "[UnifiedCtrl] sendCascadeGains: no publisher for module %d", module_id);
@@ -2741,8 +2644,6 @@ void BeetleUnifiedController::cacheCascadeGains(
   cached_cascade_yaw_d_   = yaw_d;
   has_cascade_gain_cache_ = true;
 }
-
-// ---- Formation Allocation Matrix (same math as Plan A / GimbalrotorController) ----
 
 Eigen::MatrixXd BeetleUnifiedController::buildFormationAllocationMatrix(
     const std::vector<int>& assembled_ids,

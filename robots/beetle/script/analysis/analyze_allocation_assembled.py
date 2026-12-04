@@ -12,7 +12,6 @@ import yaml
 import os
 import rospkg
 
-# Read parameters from yaml
 rospack = rospkg.RosPack()
 
 physical_param_path = os.path.join(rospack.get_path("beetle"), "config", "PhysParamBeetleHyper.yaml")
@@ -37,7 +36,6 @@ p3_b = physical_params["p3"]
 p4_b = physical_params["p4"]
 kq_d_kt = physical_params["kq_d_kt"]
 
-# Default parameters
 DEFAULT_MODULE_SPACING = 0.52  # meters, distance between adjacent module centers along X-axis
 DEFAULT_THRUST_MAX = 21.37  # N, maximum thrust per rotor
 
@@ -63,12 +61,7 @@ def get_assembled_physical_params(n_modules, module_spacing=DEFAULT_MODULE_SPACI
     """
     total_mass = n_modules * SINGLE_MODULE_MASS
     
-    # Calculate module center positions relative to combined CoG
-    # For n modules along X-axis, positions are:
-    # Module 0: -((n-1)/2) * spacing
-    # Module 1: -((n-1)/2 - 1) * spacing
-    # ...
-    # Module n-1: +((n-1)/2) * spacing
+    # Module centers run along +X, equally spaced about the combined CoG.
     module_offsets = []
     for i in range(n_modules):
         offset_x = (i - (n_modules - 1) / 2.0) * module_spacing
@@ -82,7 +75,6 @@ def get_assembled_physical_params(n_modules, module_spacing=DEFAULT_MODULE_SPACI
     Izz_combined = 0.0
     
     for offset_x in module_offsets:
-        # Parallel axis theorem: I = I_cm + m * d²
         # For Y rotation (pitch) and Z rotation (yaw), the X offset matters
         Iyy_combined += Iyy_single + SINGLE_MODULE_MASS * offset_x**2
         Izz_combined += Izz_single + SINGLE_MODULE_MASS * offset_x**2
@@ -146,11 +138,9 @@ def get_alloc_mtx_assembled(n_modules, module_spacing=DEFAULT_MODULE_SPACING):
     dr_list = [dr1, dr2, dr3, dr4]
     
     for module_idx in range(n_modules):
-        # Get rotor positions for this module in combined body frame
         rotor_positions = get_module_rotor_positions(module_idx, n_modules, module_spacing)
         
         for rotor_idx in range(4):
-            # Global rotor index in the assembly
             global_rotor_idx = module_idx * 4 + rotor_idx
             
             p_b = rotor_positions[rotor_idx]
@@ -161,12 +151,10 @@ def get_alloc_mtx_assembled(n_modules, module_spacing=DEFAULT_MODULE_SPACING):
             col_fx = 2 * global_rotor_idx
             col_fy = 2 * global_rotor_idx + 1
             
-            # Force entries (same as single module)
             alloc_matrix[0, col_fx] = p_b[1] / sqrt_p_xy
             alloc_matrix[1, col_fx] = -p_b[0] / sqrt_p_xy
             alloc_matrix[2, col_fy] = 1
             
-            # Torque entries
             alloc_matrix[3, col_fx] = -dr * kq_d_kt * p_b[1] / sqrt_p_xy + p_b[0] * p_b[2] / sqrt_p_xy
             alloc_matrix[4, col_fx] = dr * kq_d_kt * p_b[0] / sqrt_p_xy + p_b[1] * p_b[2] / sqrt_p_xy
             alloc_matrix[5, col_fx] = -p_b[0]**2 / sqrt_p_xy - p_b[1]**2 / sqrt_p_xy
@@ -212,7 +200,6 @@ def get_end_effector_position(ee_module, ee_offset, n_modules, module_spacing=DE
     if ee_module < 0 or ee_module >= n_modules:
         raise ValueError(f"ee_module ({ee_module}) must be in range [0, {n_modules-1}]")
     
-    # Get the offset of the host module's center from combined CoG
     module_offset_x = (ee_module - (n_modules - 1) / 2.0) * module_spacing
     
     # EE position = module center position + EE offset relative to module
@@ -259,7 +246,6 @@ def get_ee_wrench_to_cog_wrench_matrix(r_ee):
         [-ry, rx, 0]
     ])
     
-    # Build the 6×6 transformation matrix
     T = np.zeros((6, 6))
     T[0:3, 0:3] = np.eye(3)  # F_cog = F_ee
     T[3:6, 0:3] = skew       # τ_cog += r × F_ee
@@ -273,13 +259,11 @@ if __name__ == "__main__":
     print("Testing allocation matrix for assembled configurations")
     print("=" * 60)
     
-    # Test single module
     print("\n--- Single Module ---")
     alloc_1 = get_alloc_mtx_assembled(n_modules=1)
     print(f"Allocation matrix shape: {alloc_1.shape}")
     print(f"Matrix:\n{alloc_1}")
     
-    # Test 2 modules
     print("\n--- 2 Modules Assembled ---")
     alloc_2 = get_alloc_mtx_assembled(n_modules=2)
     print(f"Allocation matrix shape: {alloc_2.shape}")
@@ -288,7 +272,6 @@ if __name__ == "__main__":
     print(f"Combined inertia: {params_2['combined_inertia']}")
     print(f"Module offsets: {params_2['module_offsets']}")
     
-    # Test 3 modules
     print("\n--- 3 Modules Assembled ---")
     alloc_3 = get_alloc_mtx_assembled(n_modules=3)
     print(f"Allocation matrix shape: {alloc_3.shape}")
@@ -297,7 +280,6 @@ if __name__ == "__main__":
     print(f"Combined inertia: {params_3['combined_inertia']}")
     print(f"Module offsets: {params_3['module_offsets']}")
     
-    # Show rotor positions for 2-module assembly
     print("\n--- Rotor Positions for 2-Module Assembly ---")
     for mod_idx in range(2):
         positions = get_module_rotor_positions(mod_idx, n_modules=2)
@@ -305,7 +287,6 @@ if __name__ == "__main__":
         for i, pos in enumerate(positions):
             print(f"  Rotor {i+1}: {pos}")
     
-    # Test End Effector position calculation
     print("\n" + "=" * 60)
     print("Testing End Effector Position Calculation")
     print("=" * 60)
@@ -313,27 +294,22 @@ if __name__ == "__main__":
     # Default EE offset from URDF (contact_point)
     ee_offset = [0.26, 0.0, 0.0]
     
-    # Single module: EE on module 0
     print("\n--- Single Module, EE on Module 0 ---")
     ee_pos_1 = get_end_effector_position(ee_module=0, ee_offset=ee_offset, n_modules=1)
     print(f"EE position in body frame: {ee_pos_1}")
     
-    # 2 modules: EE on module 0 (front)
     print("\n--- 2 Modules, EE on Module 0 (front) ---")
     ee_pos_2_front = get_end_effector_position(ee_module=0, ee_offset=ee_offset, n_modules=2)
     print(f"EE position in body frame: {ee_pos_2_front}")
     
-    # 2 modules: EE on module 1 (back)
     print("\n--- 2 Modules, EE on Module 1 (back) ---")
     ee_pos_2_back = get_end_effector_position(ee_module=1, ee_offset=ee_offset, n_modules=2)
     print(f"EE position in body frame: {ee_pos_2_back}")
     
-    # 3 modules: EE on module 2 (last)
     print("\n--- 3 Modules, EE on Module 2 (last) ---")
     ee_pos_3_last = get_end_effector_position(ee_module=2, ee_offset=ee_offset, n_modules=3)
     print(f"EE position in body frame: {ee_pos_3_last}")
     
-    # Test wrench transformation matrix
     print("\n--- Wrench Transformation Matrix for EE at (0.78, 0, 0) ---")
     T = get_ee_wrench_to_cog_wrench_matrix(ee_pos_3_last)
     print(f"Transformation matrix:\n{T}")

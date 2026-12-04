@@ -1,20 +1,6 @@
 // -*- mode: c++ -*-
-// Unified 4N-rotor controller for assembled beetle formation.
-//
-// Design: PC outer loop (40Hz) does formation-level 6-DOF allocation.
-// Spinal inner loop (1000Hz) does P+D attitude tracking per-motor.
-// PC retains roll/pitch I-term as a soft allocation target.
-//
-// Data flow:
-//   PC → spinal per module:
-//     - FourAxisCommand: base_thrust[motor_num*rotor_coef] + angles[roll,pitch,yaw_term]
-//     - TorqueAllocationMatrixInv: per-module sub-block of formation inv_rot
-//     - RollPitchYawTerms: torque-level P/D gains (I=0)
-//     - gimbal_dof = 1 (so spinal does vectoring force decomposition)
-//   Spinal (1000Hz):
-//     - err = target_angle - IMU_angle → P+D → roll_pitch_term[i]
-//     - target_thrust[i] = base_thrust[i] + roll_pitch_term[i] + yaw_term[i]
-//     - sqrt+atan2 → thrust magnitude + gimbal angle → PWM + servo
+// Formation-wide 6-DOF allocation runs on the PC (40 Hz). Each module sends its rotor commands,
+// allocation inverse and torque gains to Spinal for per-motor roll/pitch P+D tracking (1 kHz).
 
 #pragma once
 
@@ -55,9 +41,6 @@ namespace aerial_robot_control
 
 class BeetleUnifiedController
 {
-  // Grants the offline allocation unit test access to the private QP solver
-  // (solveFullVectorQP) and its tuning members, so the math can be exercised
-  // without ROS / hardware. Test-only; no effect on production behavior.
   friend class BeetleUnifiedAllocTest;
 
 public:
@@ -222,11 +205,6 @@ public:
 
   void setModuleModelDescriptor(int module_id, const ModuleModelDescriptor& model);
 
-  // Accessors — Formation Model Interface
-  // Exposes the unified formation as a coherent "virtual robot model" for:
-  //   - Model-based seed computation (Phase II)
-  //   - Paper presentation ("runtime whole-body model synthesis")
-  //   - Future LQI/LQR upgrade (Phase IV)
   const Eigen::Vector3d& getFormationCogOffset() const { return formation_cog_offset_; }
   const Eigen::Matrix3d& getFormationInertia() const { return formation_inertia_; }
   double getFormationMass() const { return formation_mass_; }
@@ -428,25 +406,12 @@ private:
    *           + λ||f - f_ref||^2
    *           + smoothness terms
    *
-   *   W_eff is a single per-axis wrench-tracking weight (alloc_wrench_weights_);
-   *   task/feedback weights only select which rows are promoted to hard bands,
-   *   they no longer scale the soft tracking.
-   *
-   *   Active task-priority rows get hard bands around w_control+w_task and
-   *   KEEP their W_eff soft tracking toward w_des: the band is a guaranteed
-   *   corridor, the soft term places the solution inside it (this keeps
-   *   w_feedback effective on banded rows and avoids the band-edge bias).
-   *   This follows the same hierarchy as spidar's static balance QPs:
-   *   satisfy the task/balance rows first, then shape redundancy.
-   *   s.t.  linear gimbal-angle constraints (per rotor)
-   *         component bounds
-   *         optional model interface-wrench bounds
-   *         optional task/6D wrench priority bands
+   *   Active task bands are centered on w_control + w_task. Soft tracking follows w_des within each band.
    *
    * @param alloc_matrix  Formation allocation matrix A (6 x n_cols)
    * @param w_control     Desired 6D control/stabilization wrench-acceleration vector
    * @param w_task        6D task feedforward wrench-acceleration vector
-   * @param task_weights  6D task soft residual weights
+   * @param task_weights  Weights used to select hard task rows
    * @param w_feedback    6D low-priority observer residual-feedback wrench-acceleration vector
    * @param feedback_weights 6D low feedback residual weights
    * @param w_priority    6D wrench-acceleration vector used as the center of hard priority bands

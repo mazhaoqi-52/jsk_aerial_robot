@@ -26,13 +26,11 @@ class InsertionOptimizer:
             module_id: UAV module ID
             simulation: Simulation mode flag
         """
-        # Valve geometry
         self.valve_inner_radius = valve_radius        # 100mm inner rim
         self.valve_outer_radius = 0.12                # 120mm outer rim
         self.hub_radius = 0.0375                      # 37.5mm hub
         self.wheel_thickness = 0.025
         
-        # Spoke configuration
         self.spoke_count = 3
         self.spoke_hub_width = 0.035
         self.spoke_rim_width = 0.060
@@ -45,7 +43,6 @@ class InsertionOptimizer:
         self.module_id = module_id
         self.simulation = simulation
         
-        # Dual-fang physical parameters
         self.dual_fang_center_offset = 0.25346  # 253.46mm from UAV center
         self.claw_separation = 0.150            # 150mm between claws
         self.half_claw_separation = self.claw_separation / 2
@@ -63,10 +60,8 @@ class InsertionOptimizer:
         self.min_uav_to_valve_outer_rim_distance = 0.180
         self.min_uav_to_valve_center_distance = 0.200
         
-        # Rotation direction
         self.rotation_direction = 1  # 1=clockwise, -1=counter-clockwise
 
-        # Cached valve pose
         self._valve_position = None
         self._valve_yaw = None
         self._spoke_angles_world = None
@@ -106,8 +101,6 @@ class InsertionOptimizer:
     def calculate_insertion_uav_z(self, valve_z):
         """Calculate UAV Z position for insertion with safety margin."""
         return valve_z - self.end_effector_offset_z + self.insertion_safety_margin_z
-    
-    # =================== SPOKE LOCKING MECHANISM ===================
     
     def start_insertion_session(self):
         """Start a new insertion session with spoke locking."""
@@ -162,7 +155,6 @@ class InsertionOptimizer:
             'beam2': valve_yaw + math.pi * 4/3,
         }
         
-        # Normalize angles
         for beam_name in beam_angles:
             while beam_angles[beam_name] >= 2*math.pi:
                 beam_angles[beam_name] -= 2*math.pi
@@ -202,7 +194,6 @@ class InsertionOptimizer:
         
         valve_center_x, valve_center_y = valve_pos[0], valve_pos[1]
         
-        # Calculate optimal insertion radius
         required_radius = self.claw_separation / math.sqrt(3)
         min_safe_radius = self.hub_radius + 0.005
         max_safe_radius = self.valve_inner_radius - 0.005
@@ -323,7 +314,6 @@ class InsertionOptimizer:
         spoke_angles_relative = [0, math.pi*2/3, math.pi*4/3]
         spoke_angles_world = [angle + valve_yaw for angle in spoke_angles_relative]
         
-        # Spoke selection with locking mechanism
         locked_spoke_index, locked_spoke_angle = self.get_locked_spoke()
         
         if self.is_spoke_locked():
@@ -360,7 +350,6 @@ class InsertionOptimizer:
         # UAV yaw aligned with spoke, facing away from valve
         optimal_uav_yaw = self._normalize_angle(optimal_spoke_angle + math.pi)
         
-        # Calculate end-effector distance constraints
         min_end_effector_distance = self.min_end_effector_to_valve_center_distance
         valve_inner_radius = 0.100
         half_claw_separation = 0.075
@@ -383,13 +372,11 @@ class InsertionOptimizer:
         right_claw_target_y = end_effector_center_y - self.half_claw_separation * math.sin(perpendicular_angle)
         right_claw_target_z = valve_pos[2] + self.insertion_safety_margin_z
         
-        # Verify claw distances
         left_claw_distance = math.sqrt((left_claw_target_x - valve_center_x)**2 + 
                                        (left_claw_target_y - valve_center_y)**2)
         right_claw_distance = math.sqrt((right_claw_target_x - valve_center_x)**2 + 
                                         (right_claw_target_y - valve_center_y)**2)
         
-        # Claw separation verification
         calculated_separation = math.sqrt((right_claw_target_x - left_claw_target_x)**2 + 
                                           (right_claw_target_y - left_claw_target_y)**2)
         
@@ -414,7 +401,6 @@ class InsertionOptimizer:
         uav_to_valve_distance = math.sqrt((uav_center_x - valve_center_x)**2 + (uav_center_y - valve_center_y)**2)
         expected_distance = optimal_end_effector_distance + self.dual_fang_center_offset
         
-        # Adjust if UAV too close to valve
         if uav_to_valve_distance < self.min_uav_to_valve_center_distance:
             required_ee_distance = self.min_uav_to_valve_center_distance - self.dual_fang_center_offset
             optimal_end_effector_distance = max(required_ee_distance, min_end_effector_distance)
@@ -427,7 +413,6 @@ class InsertionOptimizer:
             uav_center_y = valve_center_y + total_distance * math.sin(optimal_spoke_angle)
             uav_to_valve_distance = math.sqrt((uav_center_x - valve_center_x)**2 + (uav_center_y - valve_center_y)**2)
         
-        # Final claw positions
         final_left_claw_x = end_effector_center_x + self.half_claw_separation * math.cos(perpendicular_angle)
         final_left_claw_y = end_effector_center_y + self.half_claw_separation * math.sin(perpendicular_angle)
         final_right_claw_x = end_effector_center_x - self.half_claw_separation * math.cos(perpendicular_angle)
@@ -443,7 +428,6 @@ class InsertionOptimizer:
         )
         uav_to_outer_rim_distance = final_uav_to_valve_distance - self.valve_outer_radius
         
-        # Safety result
         safety_result = {
             'uav_position': [uav_center_x, uav_center_y, uav_center_z],
             'uav_yaw': optimal_uav_yaw,
@@ -511,12 +495,10 @@ class InsertionOptimizer:
                                            right_target[0] - left_target[0])
         uav_yaw = self._normalize_angle(claw_separation_angle + math.pi/2)
         
-        # Initial UAV position
         initial_uav_x = dual_fang_center_x - self.dual_fang_center_offset * math.cos(uav_yaw)
         initial_uav_y = dual_fang_center_y - self.dual_fang_center_offset * math.sin(uav_yaw)
         initial_uav_z = dual_fang_center_z - self.end_effector_offset_z
         
-        # Safety constraint checks
         end_effector_to_valve_distance = math.sqrt(
             (dual_fang_center_x - valve_center_x)**2 + 
             (dual_fang_center_y - valve_center_y)**2
@@ -535,7 +517,6 @@ class InsertionOptimizer:
         if initial_uav_to_outer_rim_distance < self.min_uav_to_valve_outer_rim_distance:
             constraint_violations.append("UAV too close to valve rim")
         
-        # Calculate required UAV distance
         required_uav_distances = [
             self.min_uav_to_valve_center_distance,
             self.valve_outer_radius + self.min_uav_to_valve_outer_rim_distance,
@@ -548,7 +529,6 @@ class InsertionOptimizer:
         uav_direction_from_valve = math.atan2(initial_uav_y - valve_center_y, 
                                               initial_uav_x - valve_center_x)
         
-        # Apply radial adjustment
         if current_uav_radial_distance < required_uav_distance:
             radial_adjustment = required_uav_distance - current_uav_radial_distance
             adjustment_type = "outward"
@@ -564,12 +544,10 @@ class InsertionOptimizer:
                 adjustment_type = "none"
                 final_uav_distance = current_uav_radial_distance
         
-        # Safe UAV position
         safe_uav_x = valve_center_x + final_uav_distance * math.cos(uav_direction_from_valve)
         safe_uav_y = valve_center_y + final_uav_distance * math.sin(uav_direction_from_valve)
         safe_uav_z = initial_uav_z
         
-        # Recalculate end-effector position
         safe_dual_fang_center_x = safe_uav_x + self.dual_fang_center_offset * math.cos(uav_yaw)
         safe_dual_fang_center_y = safe_uav_y + self.dual_fang_center_offset * math.sin(uav_yaw)
         safe_dual_fang_center_z = safe_uav_z + self.end_effector_offset_z

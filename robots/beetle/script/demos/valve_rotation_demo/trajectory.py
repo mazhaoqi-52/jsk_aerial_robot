@@ -81,7 +81,6 @@ class AdaptiveTrajectoryController:
         performance = self.performance_analyzer.analyze_performance(self.error_history)
         new_speed_factor = self._compute_adaptive_speed(performance)
         
-        # Smooth transition
         speed_change = new_speed_factor - self.current_speed_factor
         self.current_speed_factor += speed_change * self.adaptation_params['adaptation_rate']
         
@@ -140,7 +139,6 @@ class AdaptiveTrajectoryController:
         
         position_converged = (error_variance < self.convergence_threshold ** 2) and (mean_error < 0.050)
         
-        # Check valve rotation completion
         valve_rotation_complete = True
         if self.control_mode == 'rotation' and hasattr(self.base_trajectory, 'get_progress'):
             try:
@@ -375,7 +373,6 @@ class ValveRotationTrajectory:
         self.grasp_height = grasp_height
         self.rotation_direction = rotation_direction
         
-        # Depth-adaptive rotation parameters
         insertion_depth = self._estimate_insertion_depth(grasp_height)
         if insertion_depth > 0.25:
             self.adaptive_duration_factor = 1.5
@@ -391,7 +388,6 @@ class ValveRotationTrajectory:
         self._angle_trajectory = None
         self._current_speed_factor = 1.0
         
-        # Adaptive control settings
         self.enable_adaptive_control = enable_adaptive_control
         self.control_mode = control_mode
         self.adaptive_controller = None
@@ -501,23 +497,19 @@ class ValveRotationTrajectory:
         """Reset trajectory to start from current UAV position."""
         center_x, center_y, _ = self.valve_center
         
-        # Calculate current end-effector position
         cos_yaw, sin_yaw = cos(current_uav_yaw), sin(current_uav_yaw)
         current_ee_x = current_uav_pos[0] + cos_yaw * self.end_effector_offset_x - sin_yaw * self.end_effector_offset_y
         current_ee_y = current_uav_pos[1] + sin_yaw * self.end_effector_offset_x + cos_yaw * self.end_effector_offset_y
         
-        # Calculate new start angle and distance
         new_start_angle = atan2(current_ee_y - center_y, current_ee_x - center_x)
         actual_distance = math.sqrt((current_ee_x - center_x)**2 + (current_ee_y - center_y)**2)
         
-        # Update radius
         self.end_effector_rotation_radius = actual_distance
         self.end_effector_distance = actual_distance
         if hasattr(self, 'uav_target_distance'):
             self.uav_target_distance = max(0.03, actual_distance - self.end_effector_offset_x)
             self.uav_rotation_radius = self.uav_target_distance
         
-        # Reinitialize trajectory
         self.start_angle = new_start_angle
         self._angle_trajectory = PolynomialTrajectory(self.rotation_duration)
         self._angle_trajectory.generate_trajectory(new_start_angle, new_start_angle + self.rotation_angle)
@@ -552,7 +544,6 @@ def create_constant_distance_trajectory(current_uav_pos, current_uav_yaw, valve_
                                       end_effector_offset_z=0.0743823, rotation_direction=1,
                                       enable_adaptive_control=True, control_mode='rotation'):
     """Create constant distance rotation trajectory with validation."""
-    # Validate UAV position
     is_valid, errors = validate_uav_position(current_uav_pos, current_uav_yaw, valve_center,
                                             end_effector_offset_x, end_effector_offset_y)
     if not is_valid:
@@ -560,7 +551,6 @@ def create_constant_distance_trajectory(current_uav_pos, current_uav_yaw, valve_
             rospy.logerr(f"Position validation failed: {error}")
         return None
     
-    # Calculate end-effector position and distance
     cos_yaw, sin_yaw = cos(current_uav_yaw), sin(current_uav_yaw)
     ee_x = current_uav_pos[0] + cos_yaw * end_effector_offset_x - sin_yaw * end_effector_offset_y
     ee_y = current_uav_pos[1] + sin_yaw * end_effector_offset_x + cos_yaw * end_effector_offset_y
@@ -809,32 +799,26 @@ class OnlineCircularTrajectoryGenerator:
         self.debug = debug
         self.dt = 1.0 / control_rate
         
-        # State variables
         self.current_angle = 0.0
         self.current_radius = initial_radius
         self.radius_locked = False
         self.total_rotation = 0.0
         
-        # Trajectory parameters
         self.angular_velocity = 0.0
         self.radius_adaptation_rate = 0.1
         self.min_radius = initial_radius * 0.8
         self.max_radius = initial_radius * 1.2
         
-        # Force control parameters
         self.mass = 1.5  # kg
         self.init_torque = 0.1  # N·m (minimum torque for normal rotation)
         self.torque_limit = 6.0  # N·m (maximum torque when valve is stuck)
         self.current_torque = self.init_torque
         
-        # Z coordinate management
         self.current_z = None
         
-        # Radius locking mechanism
         self.velocity_threshold_for_lock = 0.8
         self.lock_radius_value = None
         
-        # Performance monitoring
         self.start_time = rospy.Time.now().to_sec()
         self.last_update_time = self.start_time
     
@@ -857,29 +841,21 @@ class OnlineCircularTrajectoryGenerator:
         actual_dt = current_time - self.last_update_time
         self.last_update_time = current_time
         
-        # Limit time step
         MAX_DT_LIMIT = 0.08
         safe_dt = min(actual_dt, MAX_DT_LIMIT)
         
-        # Calculate actual angle and radius from current position
         relative_pos = np.array(current_pos[:2]) - self.valve_center[:2]
         actual_radius = np.linalg.norm(relative_pos)
         raw_actual_angle = math.atan2(relative_pos[1], relative_pos[0])  # [-π, π]
         
-        # CRITICAL FIX: Continuize actual_angle to be on the same branch as current_angle
-        # This prevents current_angle from jumping when crossing the ±π boundary
-        # Example: if current_angle = +3.2 and raw_actual_angle = -3.0 (just crossed +π)
-        #          angle_diff = -3.0 - 3.2 = -6.2, normalized to +0.08
-        #          actual_angle = 3.2 + 0.08 = 3.28 (continuous, not jumping to -3.0)
+        # Unwrap the measured angle around the running command before limiting phase error.
         angle_diff = raw_actual_angle - self.current_angle
-        # Normalize angle_diff to [-π, π]
         while angle_diff > math.pi:
             angle_diff -= 2 * math.pi
         while angle_diff < -math.pi:
             angle_diff += 2 * math.pi
         actual_angle = self.current_angle + angle_diff  # Continuized actual_angle
         
-        # Always use target angular velocity
         self.angular_velocity = self.target_angular_velocity
         
         # Speed safety limit (0.15 rad/s ≈ 8.6°/s max)
@@ -887,20 +863,15 @@ class OnlineCircularTrajectoryGenerator:
         if abs(self.angular_velocity) > SPEED_SAFETY_LIMIT:
             self.angular_velocity = SPEED_SAFETY_LIMIT * (1 if self.angular_velocity > 0 else -1)
         
-        # SATURATED CUMULATIVE INTEGRATION
-        # Step 1: Accumulate target angle (like old version, provides push force)
         delta_angle = self.angular_velocity * safe_dt
         self.current_angle += delta_angle
         
-        # Step 2: Calculate error between target and actual
         angle_error = self.current_angle - actual_angle
-        # Handle angle wrapping
         if angle_error > math.pi:
             angle_error -= 2 * math.pi
         elif angle_error < -math.pi:
             angle_error += 2 * math.pi
         
-        # Step 3: ADAPTIVE error saturation based on valve resistance
         # If valve is slow/stuck, allow larger error to generate more push force
         BASE_MAX_ERROR = 0.2    # ~11.5° normal operation
         HIGH_MAX_ERROR = 0.35   # ~20° when valve is stuck (increased push force)
@@ -913,14 +884,12 @@ class OnlineCircularTrajectoryGenerator:
         elif valve_angular_velocity < 0.02:  # Valve nearly stalled - maximum push
             adaptive_max_error = HIGH_MAX_ERROR
         elif valve_angular_velocity < 0.05:  # Valve moving slowly - increased push
-            # Linear interpolation between HIGH and BASE
             t = (valve_angular_velocity - 0.02) / (0.05 - 0.02)
             adaptive_max_error = HIGH_MAX_ERROR - t * (HIGH_MAX_ERROR - BASE_MAX_ERROR)
         else:  # Valve moving normally
             adaptive_max_error = BASE_MAX_ERROR
         
         if abs(angle_error) > adaptive_max_error:
-            # Clamp target to actual + max_error
             sign = 1 if angle_error > 0 else -1
             self.current_angle = actual_angle + sign * adaptive_max_error
         
@@ -928,7 +897,6 @@ class OnlineCircularTrajectoryGenerator:
         if not hasattr(self, '_last_actual_angle'):
             self._last_actual_angle = actual_angle
         
-        # Since actual_angle is now continuized, angle_change is simply the difference
         angle_change = actual_angle - self._last_actual_angle
         
         self.total_rotation += abs(angle_change)
@@ -947,9 +915,7 @@ class OnlineCircularTrajectoryGenerator:
         else:
             self.current_radius = self.lock_radius_value
         
-        # Torque adaptation - increase torque when valve is slow (high resistance)
         # When valve_angular_velocity is low, we need MORE torque, not less
-        # Adaptive torque: init_torque (0.1Nm) → torque_limit (6Nm)
         VALVE_SPEED_HIGH = 0.08   # Above this: normal torque
         VALVE_SPEED_LOW = 0.01    # Below this: maximum torque
         TORQUE_WARMUP_ROTATION = 0.7  # ~40° warmup phase
@@ -961,7 +927,6 @@ class OnlineCircularTrajectoryGenerator:
         elif valve_angular_velocity < VALVE_SPEED_LOW:  # Valve nearly stalled
             self.current_torque = self.torque_limit  # Maximum torque (6Nm)
         elif valve_angular_velocity < VALVE_SPEED_HIGH:  # Valve moving slowly
-            # Smooth interpolation: slower valve = more torque
             # Map valve_speed [0.01, 0.08] → torque [6.0, 0.1]
             t = (valve_angular_velocity - VALVE_SPEED_LOW) / (VALVE_SPEED_HIGH - VALVE_SPEED_LOW)
             self.current_torque = self.torque_limit - t * (self.torque_limit - self.init_torque)

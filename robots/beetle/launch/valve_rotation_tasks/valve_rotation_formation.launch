@@ -1,6 +1,5 @@
 <?xml version="1.0"?>
 <launch>
-  ###########  launch config  ###########
   <arg name="real_machine" default="False"/>
   <arg name="simulation"   default="True"/>
 
@@ -32,7 +31,6 @@
     <arg name="valve_support_height" value="$(arg valve_support_height)"/>
   </include>
 
-  ###########  Parameters  ###########
   <arg name="rotation_angle_deg" default="360"
        doc="Total rotation target in degrees"/>
   <arg name="valve_rotation_direction" default="cw"
@@ -66,7 +64,6 @@
   <param name="controller/valve_rotation_feedforward/yaw_velocity_timeout" value="0.2"/>
   <param name="controller/valve_rotation_feedforward/yaw_rate_guard" value="$(arg yaw_rate_guard)"/>
 
-  ###########  Demo  ###########
   <node name="formation_valve_rotation" pkg="beetle" type="valve_rotation_formation_clean.py"
         output="screen">
     <param name="module_ids"      value="$(arg module_ids)"/>

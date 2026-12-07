@@ -26,5 +26,7 @@ class GazeboLinkAttacher():
         req.model_name_2 = self.model_name_2
         req.link_name_2 = self.link_name_2
         rospy.loginfo(f"Attaching {self.model_name_1}:{self.link_name_1} and {self.model_name_2}:{self.link_name_2}")
-        attach_srv.call(req)
+        if not attach_srv.call(req).ok:
+            raise rospy.ServiceException("Gazebo could not attach %s to %s" %
+                                        (self.model_name_1, self.model_name_2))
         rospy.loginfo(f"Successfully attached {self.model_name_1}:{self.link_name_1} and {self.model_name_2}:{self.link_name_2}")

@@ -21,13 +21,18 @@ class GuidanceTest(unittest.TestCase):
         self.assertEqual(self.step(.025, (.15, .01, .01), np.radians([2, 0, 0])), 'approach')
 
     def test_prealignment_checks_each_coordinate_and_relative_angle(self):
-        for p, r in [((.175, 0, 0), (0, 0, 0)), ((.125, 0, 0), (0, 0, 0)),
+        for p, r in [((.175, 0, 0), (0, 0, 0)), ((-.06, 0, 0), (0, 0, 0)),
                      ((.15, .025, 0), (0, 0, 0)), ((.15, 0, -.025), (0, 0, 0)),
                      ((.15, 0, 0), np.radians([4, 0, 0])),
                      ((.15, 0, 0), np.radians([0, -4, 0])),
                      ((.15, 0, 0), np.radians([0, 0, 4]))]:
             self.g = DockingGuidance(DockingConfig())
             self.assertEqual(self.step(0, p, r), 'prealign')
+
+    def test_inside_standoff_does_not_command_a_retreat(self):
+        self.step(0, (.08, .04, 0))
+        self.assertEqual(self.step(.1, (.08, 0, 0)), 'approach')
+        self.assertEqual(self.g.axial_velocity, 0)
 
     def test_real_trial_entry_with_height_and_pitch_error_stays_in_prealign(self):
         self.assertEqual(self.step(0, (.199, -.014, -.044),
@@ -97,7 +102,8 @@ class GuidanceTest(unittest.TestCase):
             # First order position tracking with a steady offset.
             actual += (self.g.command+tracking_bias-actual)*(.025/.4)
         self.assertEqual(phase, 'approach')
-        self.assertGreater(self.g.command[0], .18)
+        # Already inside the standoff, keep X while Y/Z converge.
+        self.assertAlmostEqual(self.g.command[0], .12)
         self.assertGreater(self.g.command[1], .03)
         self.assertGreater(self.g.command[2], 0)
         self.assertLess(abs(actual[2]-leader[2]), .02)

@@ -282,6 +282,14 @@ namespace aerial_robot_control
     Eigen::VectorXd single_desired_wrench_;
     double single_desired_wrench_timestamp_;
     double desired_wrench_timeout_;
+    ros::Subscriber bridge_support_sub_;
+    void bridgeSupportCallback(const geometry_msgs::WrenchStamped& msg);
+    // Normal force and its two moments, about and expressed in assembly_cog.
+    Eigen::Vector3d bridge_support_ = Eigen::Vector3d::Zero();
+    ros::Time bridge_support_stamp_;
+    double bridge_support_gain_ = 0.0;
+    double bridge_force_limit_ = 0.0;
+    double bridge_radius_limit_ = 0.0;
     ros::Subscriber formation_desired_wrench_sub_;
     ros::Subscriber formation_desired_wrench_weights_sub_;
     ros::Subscriber single_desired_wrench_sub_;

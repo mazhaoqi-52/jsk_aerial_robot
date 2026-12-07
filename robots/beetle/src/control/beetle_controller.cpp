@@ -112,6 +112,11 @@ namespace aerial_robot_control
     external_wrench_lower_limit_ = Eigen::VectorXd::Zero(6);
     external_wrench_upper_limit_ = Eigen::VectorXd::Zero(6);
     rosParamInit();
+    if (bridge_support_gain_ > 0.0 && bridge_support_gain_ <= 1.0 &&
+        bridge_force_limit_ > 0.0 && bridge_radius_limit_ > 0.0) {
+      bridge_support_sub_ = nh_.subscribe("/beetle_bridge/load_estimator/support_wrench", 1,
+                                         &BeetleController::bridgeSupportCallback, this);
+    }
     if(pd_wrench_comp_mode_) ROS_ERROR("PD & Wrench comp mode");
     external_wrench_compensation_pub_ = nh_.advertise<geometry_msgs::WrenchStamped>("external_wrench_compensation", 1);
     tagged_external_wrench_pub_ = nh_.advertise<beetle::TaggedWrench>("tagged_wrench", 1);
@@ -430,6 +435,7 @@ namespace aerial_robot_control
       formation_desired_wrench_.setZero();
       formation_desired_wrench_weights_.setZero();
       formation_desired_wrench_timestamp_ = -1.0;
+      bridge_support_stamp_ = ros::Time();
       formation_desired_wrench_weights_timestamp_ = -1.0;
       single_desired_wrench_.setZero();
       single_desired_wrench_timestamp_ = -1.0;
@@ -1984,6 +1990,9 @@ namespace aerial_robot_control
     ros::NodeHandle control_nh(nh_, "controller");
     getParam<bool>(control_nh, "pd_wrench_comp_mode", pd_wrench_comp_mode_, false);
     getParam<double>(control_nh, "desired_wrench_timeout", desired_wrench_timeout_, 0.5);
+    getParam<double>(control_nh, "bridge_support_gain", bridge_support_gain_, 0.0);
+    getParam<double>(control_nh, "bridge_force_limit", bridge_force_limit_, 8.0);
+    getParam<double>(control_nh, "bridge_radius_limit", bridge_radius_limit_, 0.85);
     getParam<double>(control_nh, "module_observer_spatial_sum_timeout",
                      module_observer_spatial_sum_timeout_, 0.35);
     module_observer_spatial_sum_timeout_ =
@@ -2419,6 +2428,18 @@ namespace aerial_robot_control
     // Receipt time avoids cross-machine clock skew; the control path also
     // rejects negative age after a simulation clock reset.
     single_desired_wrench_timestamp_ = ros::Time::now().toSec();
+  }
+
+  void BeetleController::bridgeSupportCallback(const geometry_msgs::WrenchStamped& msg)
+  {
+    const Eigen::Vector3d support(msg.wrench.force.z, msg.wrench.torque.x, msg.wrench.torque.y);
+    std::lock_guard<std::mutex> lock(unified_wrench_state_mutex_);
+    bridge_support_stamp_ = ros::Time();
+    if (msg.header.frame_id != "assembly_cog" || !support.allFinite() ||
+        support.x() <= 0.0 || support.x() > bridge_force_limit_ ||
+        support.tail<2>().norm() > bridge_radius_limit_ * support.x()) return;
+    bridge_support_ = support;
+    bridge_support_stamp_ = msg.header.stamp;
   }
 
   void BeetleController::desiredExternalWrenchCallback(const geometry_msgs::WrenchStamped & msg)
@@ -3171,11 +3192,15 @@ namespace aerial_robot_control
     Eigen::VectorXd observer_feedback_wrench_weights_cmd = Eigen::VectorXd::Zero(6);
     double formation_wrench_stamp = -1.0;
     double formation_wrench_weights_stamp = -1.0;
+    Eigen::Vector3d bridge_support;
+    ros::Time bridge_stamp;
     markUnifiedDebugStage("task_wrench_lock_enter");
     {
       std::lock_guard<std::mutex> lock(unified_wrench_state_mutex_);
       formation_wrench_cmd = formation_desired_wrench_;
       formation_wrench_stamp = formation_desired_wrench_timestamp_;
+      bridge_support = bridge_support_;
+      bridge_stamp = bridge_support_stamp_;
       formation_wrench_weights_cmd = formation_desired_wrench_weights_;
       formation_wrench_weights_stamp = formation_desired_wrench_weights_timestamp_;
     }
@@ -3322,6 +3347,7 @@ namespace aerial_robot_control
         model_error_estimate_pub_.publish(model_error_msg);
       }
     }
+    double applied_observer_gain = 0.0;
     if (is_leader &&
         unified_external_wrench_feedback_ &&
         unified_external_wrench_feedback_gain_ > 0.0 &&
@@ -3343,10 +3369,9 @@ namespace aerial_robot_control
           // The observer measures the environment's reaction on the robot. Add the commanded wrench to cancel the expected reaction.
           feedback_est_wrench += formation_wrench_cmd_cog;
         }
-        observer_feedback_wrench_cmd =
-            -unified_external_wrench_feedback_gain_ *
-            formation_observer_->getFfRampFactor() *
-            feedback_est_wrench;
+        applied_observer_gain =
+            unified_external_wrench_feedback_gain_ * formation_observer_->getFfRampFactor();
+        observer_feedback_wrench_cmd = -applied_observer_gain * feedback_est_wrench;
         observer_feedback_wrench_weights_cmd =
             Eigen::VectorXd::Constant(
                 6, unified_external_wrench_feedback_task_weight_);
@@ -3390,6 +3415,18 @@ namespace aerial_robot_control
             observer_feedback_wrench_cmd(2), observer_feedback_wrench_cmd(3),
             observer_feedback_wrench_cmd(4), observer_feedback_wrench_cmd(5));
       }
+    }
+
+    const double bridge_age = task_now - bridge_stamp.toSec();
+    if (is_leader && observer_feedback_nav_ready && !navigator_->getForceLandingFlag() &&
+        !explicit_task_wrench_active && !bridge_stamp.isZero() && bridge_age >= 0.0 &&
+        bridge_age <= 0.20 && formation_observer_ && formation_observer_->isFfReady() &&
+        baselink_rot[2][2] >= std::cos(10.0 * M_PI / 180.0)) {
+      // The generic feedback already accounts for the normal load at its own gain.
+      // Change only that component's gain; retain the residual and tangential feedback.
+      const double gain = bridge_support_gain_ * formation_observer_->getFfRampFactor();
+      observer_feedback_wrench_cmd.segment<3>(2) += (gain - applied_observer_gain) * bridge_support;
+      observer_feedback_wrench_weights_cmd.segment<3>(2).setOnes();
     }
 
     markUnifiedDebugStage("position_pid_enter");

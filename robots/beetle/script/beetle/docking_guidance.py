@@ -131,6 +131,24 @@ class DockingGuidance:
         return min(c.approach_speed,
                    c.near_approach_speed*max(1.0, gap/c.approach_slowdown_distance))
 
+    def within_final_alignment(self, position, angles):
+        c = self.config
+        return (abs(position[1]) < c.final_y_tolerance and
+                abs(position[2]) < c.final_z_tolerance and
+                np.all(np.abs(angles) < c.angle_tolerance))
+
+    def at_contact(self, position, angles):
+        c = self.config
+        return (-c.insertion_depth <= position[0] < c.final_x_tolerance and
+                self.within_final_alignment(position, angles))
+
+    def prealigned(self, position, angles):
+        c = self.config
+        return (self.at_contact(position, angles) or
+                (-c.insertion_depth <= position[0] < c.prealign_gap + c.position_tolerance and
+                 np.all(np.abs(position[1:]) < c.position_tolerance) and
+                 np.all(np.abs(angles) < c.prealign_angle_tolerance)))
+
     def update(self, stamp, position, angles, trajectory_position):
         """Align relative position, then approach along a fixed insertion axis.
 
@@ -152,26 +170,22 @@ class DockingGuidance:
         old_command = self.command.copy()
         if self.phase == 'prealign':
             error = p-np.array([c.prealign_gap, 0, 0])
+            if -c.insertion_depth <= p[0] <= c.prealign_gap:
+                error[0] = 0.0
             velocity = self.correction.velocity(error[:2], [c.approach_speed, c.correction_speed])
             self.command[:2] += velocity*dt
-            arrived = (abs(p[0]-c.prealign_gap) < c.position_tolerance and
-                       np.all(np.abs(p[1:]) < c.position_tolerance) and
-                       np.all(angle_errors < c.prealign_angle_tolerance))
-            if arrived:
+            if self.prealigned(p, angle_errors):
                 # Fix X once using the leader's current interface position,
                 # not its potentially displaced position at initial capture.
                 self.approach_goal_x = float(q[0]-p[0]-c.insertion_depth)
                 self.phase = 'approach'
         else:
-            aligned = (abs(p[1]) < c.final_y_tolerance and
-                       abs(p[2]) < c.final_z_tolerance and
-                       np.all(angle_errors < c.angle_tolerance))
-            arrived = -c.insertion_depth <= p[0] < c.final_x_tolerance and aligned
-            if arrived:
+            if self.at_contact(p, angle_errors):
                 self.command = q.copy()
                 self.phase = 'complete'
                 return self.phase
-            if -c.insertion_depth <= p[0] <= c.contact_lock_gap and aligned:
+            if (-c.insertion_depth <= p[0] <= c.contact_lock_gap and
+                    self.within_final_alignment(p, angle_errors)):
                 self.correction_locked = True
             old_x = self.command[0]
             speed = min(self.axial_speed_limit(p[0]),

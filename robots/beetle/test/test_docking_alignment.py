@@ -13,7 +13,7 @@ from std_msgs.msg import UInt8
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'script'))
 from beetle.assembly_alignment import DockingMotion, transform_matrix, connector_matrix
-from beetle.assembly_api import AssemblyState
+from beetle.assembly_api import AssemblyState, build_assembly_pair
 from beetle.assembly_hardware import AssemblyHardware
 
 
@@ -131,6 +131,66 @@ class AdapterTest(unittest.TestCase):
         count = self.m.publisher.publish.call_count
         self.m.publish_pose(np.eye(4), np.ones(3))
         self.assertEqual(self.m.publisher.publish.call_count, count)
+
+    def test_ground_pair_waits_for_geometry_then_attaches_without_flight_commands(self):
+        for direction, state in [(1, 0), (-1, None)]:
+            with self.subTest(direction=direction, flight_state=state):
+                machine, motion = build_assembly_pair(2, 3, False, direction)
+                if state is not None:
+                    for robot in (motion.leader, motion.follower):
+                        motion.flight_cb(UInt8(data=state), robot)
+                states = machine.get_children()
+                standby = states['StandbyState3_2']
+                approach = states['ApproachState3_2']
+                lookup = motion.listener.lookupTransform
+                lookup.side_effect = tf.Exception('no relative TF')
+                self.assertEqual(standby.execute(None), 'in_process')
+                lookup.side_effect = None
+                # Use a 6-degree roll at contact to exercise the final angle tolerance.
+                level = tf.transformations.quaternion_from_euler(0, 0, 0)
+                roll = tf.transformations.quaternion_from_euler(np.radians(6), 0, 0)
+                lookup.return_value = ([direction, 0, 0], level)
+                self.assertEqual(standby.execute(None), 'in_process')
+                lookup.return_value = ([direction*.60, 0, 0], level)
+                self.assertEqual(standby.execute(None), 'done')
+                self.assertEqual(states['PreAlignState3_2'].execute(None), 'done')
+                self.assertEqual(approach.execute(None), 'in_process')
+                lookup.return_value = ([direction*.52, .03, 0], roll)
+                self.assertEqual(approach.execute(None), 'in_process')
+                lookup.return_value = ([direction*.52, 0, 0], roll)
+                self.assertEqual(approach.execute(None), 'done')
+                motion.publisher.publish.assert_not_called()
+                motion.leader_publisher.publish.assert_not_called()
+                with patch('time.sleep'), patch('rospy.sleep'), patch('rospy.ServiceProxy') as service:
+                    self.assertEqual(states['AssemblyState3_2'].execute(None), 'done')
+                    req = service.return_value.call.call_args.args[0]
+                    self.assertEqual((req.model_name_1, req.link_name_1, req.model_name_2, req.link_name_2),
+                                     ('beetle3', 'root', 'beetle2', 'root'))
+                    for pub, key in [(standby.hardware.flag_pub, '3'), (standby.hardware.flag_pub_leader, '2')]:
+                        flag = pub.publish.call_args.args[0]
+                        self.assertEqual((flag.key, flag.value), (key, '1'))
+
+    def test_ground_pair_already_at_contact_rechecks_pose_before_lock(self):
+        self.m.flight.clear()
+        lookup = self.m.listener.lookupTransform
+        lookup.side_effect = None
+        lookup.return_value = ([.52, 0, 0], tf.transformations.quaternion_from_euler(.10, 0, 0))
+        self.assertEqual(self.m.tick(), 'approach')
+        self.assertEqual(self.m.tick(), 'complete')
+        lookup.return_value = ([.52, .08, 0], [0, 0, 0, 1])
+        hardware = AssemblyHardware(real_machine=False, motion=self.m)
+        with patch('rospy.ServiceProxy') as service:
+            self.assertEqual(AssemblyState(hardware).execute(None), 'emergency')
+            service.assert_not_called()
+        hardware.flag_pub.publish.assert_not_called()
+
+    def test_rejected_gazebo_attachment_does_not_announce_assembly(self):
+        hardware = AssemblyHardware(real_machine=False, motion=self.m)
+        with patch('time.sleep'), patch('rospy.sleep'), patch('rospy.ServiceProxy') as service:
+            service.return_value.call.return_value.ok = False
+            self.assertEqual(hardware.finish(), 'emergency')
+        hardware.flag_pub.publish.assert_not_called()
+        hardware.flag_pub_leader.publish.assert_not_called()
 
     def test_emergency_holds_once_without_escape_waypoint(self):
         self.m.tick()

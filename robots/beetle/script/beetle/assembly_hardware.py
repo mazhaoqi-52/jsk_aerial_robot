@@ -125,9 +125,6 @@ class AssemblyHardware:
         rospy.sleep(1.0)
         if self.interrupted():
             return 'emergency'
-        self.flag_pub.publish(KeyValue(key=str(self.robot_id), value='1'))
-        self.flag_pub_leader.publish(KeyValue(key=str(self.leader_id), value='1'))
-        rospy.sleep(0.3)
         if not self.real_machine:
             try:
                 link_attacher = GazeboLinkAttacher(self.robot_name, 'root', self.leader, 'root')
@@ -135,6 +132,9 @@ class AssemblyHardware:
             except rospy.ServiceException:
                 self.motion.abort(reason='Gazebo link attachment failed')
                 return 'emergency'
+        self.flag_pub.publish(KeyValue(key=str(self.robot_id), value='1'))
+        self.flag_pub_leader.publish(KeyValue(key=str(self.leader_id), value='1'))
+        rospy.sleep(0.3)
         rospy.sleep(2.0)
 
         return 'done'

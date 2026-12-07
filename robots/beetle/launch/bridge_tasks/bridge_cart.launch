@@ -4,16 +4,20 @@
   <arg name="mass" default="0.40" doc="Total cart mass in kg, including wheels." />
   <arg name="speed" default="0.10" doc="Target rolling speed in m/s along module +X. Zero parks the cart." />
   <arg name="wheelbase" default="0.24" doc="Simulated front-to-rear axle spacing in m." />
+  <arg name="use_wheelbase" default="true" doc="Constrain the longitudinal pressure center using wheel odometry and axle spacing." />
   <arg name="start_x" default="-0.06" doc="Initial cart center relative to the leftmost module in m." />
   <arg name="deck_z" default="0.178" doc="Deck height above the Gazebo module origin in m." />
   <arg name="model_name" default="beetle_bridge_cart" />
   <arg name="estimate_load" default="true" doc="Enable the diagnostic estimate. Set false for LF-only runs." />
+  <arg name="compensate_load" default="false" doc="Send the estimated normal load to the unified hover controller." />
   <arg name="bias_duration" default="3.0" doc="Amount of unloaded observer data to collect in simulation seconds." />
   <arg name="deck_height_above_cog" default="0.10" doc="Deck plane z relative to the observer's unloaded assembly CoG in m." />
   <arg name="min_normal_force" default="1.0" doc="Minimum bias-corrected normal force in N for a valid pressure center." />
 
   <group ns="beetle_bridge">
-    <node if="$(arg estimate_load)" pkg="beetle" type="bridge_load_estimator.py" name="load_estimator" output="screen">
+    <node if="$(eval arg('estimate_load') or arg('compensate_load'))" pkg="beetle" type="bridge_load_estimator.py" name="load_estimator" output="screen">
+      <param name="compensate_load" value="$(arg compensate_load)" />
+      <param if="$(arg use_wheelbase)" name="wheelbase" value="$(arg wheelbase)" />
       <param name="bias_duration" value="$(arg bias_duration)" />
       <param name="deck_height_above_cog" value="$(arg deck_height_above_cog)" />
       <param name="min_normal_force" value="$(arg min_normal_force)" />
@@ -23,12 +27,13 @@
       <param name="mass" value="$(arg mass)" />
       <param name="speed" value="$(arg speed)" />
       <param name="wheelbase" value="$(arg wheelbase)" />
+      <param name="publish_wheel_odometry" value="$(eval arg('use_wheelbase') and (arg('estimate_load') or arg('compensate_load')))" />
       <param name="start_x" value="$(arg start_x)" />
       <param name="deck_z" value="$(arg deck_z)" />
       <param name="model_name" value="$(arg model_name)" />
       <param name="observer_ready_topic" type="str"
-             value="$(eval '/beetle_bridge/load_estimator/ready' if arg('estimate_load') else '')" />
-      <param if="$(arg estimate_load)" name="observer_timeout" value="$(eval 25.0 + 2.0 * float(arg('bias_duration')))" />
+             value="$(eval '/beetle_bridge/load_estimator/ready' if arg('estimate_load') or arg('compensate_load') else '')" />
+      <param if="$(eval arg('estimate_load') or arg('compensate_load'))" name="observer_timeout" value="$(eval 25.0 + 2.0 * float(arg('bias_duration')))" />
     </node>
   </group>
 </launch>

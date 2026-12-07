@@ -5,7 +5,8 @@ import math
 import rospy
 from gazebo_msgs.msg import ODEJointProperties
 from gazebo_msgs.srv import DeleteModel, GetModelState, SetJointProperties, SpawnModel
-from geometry_msgs.msg import Pose, PoseStamped
+from geometry_msgs.msg import PointStamped, Pose, PoseStamped
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64
 
 
@@ -16,7 +17,7 @@ WHEEL_OFFSET_Y = 0.105
 WHEELS = ("front_left", "front_right", "rear_left", "rear_right")
 
 
-def cart_sdf(mass, wheelbase):
+def cart_sdf(mass, wheelbase, encoder_namespace=None):
     body_mass, wheel_mass = 0.80 * mass, 0.05 * mass
     length, width, height = wheelbase + 0.08, 0.16, 0.05
     body_size = f"{length} {width} {height}"
@@ -54,6 +55,12 @@ def cart_sdf(mass, wheelbase):
         <axis><xyz>0 1 0</xyz></axis>
       </joint>""")
 
+    encoder = ""
+    if encoder_namespace:
+        encoder = f"""<plugin name="encoders" filename="libgazebo_ros_joint_state_publisher.so">
+          <robotNamespace>{encoder_namespace}</robotNamespace>
+          <jointName>{','.join(name + '_joint' for name in WHEELS)}</jointName>
+          <updateRate>40</updateRate></plugin>"""
     return f"""<sdf version="1.6">
   <model name="bridge_cart">
     <link name="chassis">
@@ -73,6 +80,7 @@ def cart_sdf(mass, wheelbase):
       </visual>
     </link>
     {''.join(wheels)}
+    {encoder}
   </model>
 </sdf>"""
 
@@ -106,6 +114,10 @@ class BridgeCart:
             raise ValueError("Expected positive mass, nonnegative speed and four wheels that fit on the starting module")
 
         self.spawned = False
+        self.encoder_namespace = None
+        if rospy.get_param("~publish_wheel_odometry", False):
+            self.encoder_namespace = rospy.get_name()
+            self.midpoint_pub = rospy.Publisher("~wheel_midpoint", PointStamped, queue_size=1)
         self.pose_pub = rospy.Publisher("~pose", PoseStamped, queue_size=10)
         self.speed_pub = rospy.Publisher("~deck_speed", Float64, queue_size=10)
         self.get_state = self.service("get_model_state", GetModelState)
@@ -157,6 +169,22 @@ class BridgeCart:
         for wheel in WHEELS:
             checked(self.set_joint(f"{self.name}::{wheel}_joint", motor))
 
+    def publish_midpoint(self, msg, deck_frame):
+        # Gazebo's revolute joint positions are accumulated encoder angles from spawn.
+        angles = dict(zip(msg.name, msg.position))
+        try:
+            travel = WHEEL_RADIUS * sum(angles[name + "_joint"] for name in WHEELS) / len(WHEELS)
+        except KeyError:
+            return
+        if not math.isfinite(travel) or msg.header.stamp.is_zero():
+            return
+        point = PointStamped()
+        point.header.stamp = msg.header.stamp
+        point.header.frame_id = deck_frame
+        point.point.x = self.start_x + travel
+        point.point.z = self.deck_z
+        self.midpoint_pub.publish(point)
+
     def run(self):
         ready_topic = rospy.get_param("~observer_ready_topic", "")
         if ready_topic:
@@ -173,7 +201,10 @@ class BridgeCart:
         pose.position.x = self.start_x
         pose.position.z = self.deck_z + WHEEL_RADIUS + 0.004
         pose.orientation.w = 1.0
-        checked(self.spawn(self.name, cart_sdf(self.mass, self.wheelbase), "", pose, left))
+        if self.encoder_namespace:
+            self.encoder_sub = rospy.Subscriber("~joint_states", JointState, self.publish_midpoint,
+                                                callback_args=left + "/root", queue_size=1)
+        checked(self.spawn(self.name, cart_sdf(self.mass, self.wheelbase, self.encoder_namespace), "", pose, left))
         self.spawned = True
         self.command_wheels(0.0)
         rospy.loginfo("BEETLE bridge: spawned %.3f kg cart on %s with target speed %.3f m/s",

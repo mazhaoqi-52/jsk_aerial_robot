@@ -19,6 +19,9 @@ controller:
   unified_peer_heartbeat_timeout: 0.8
   unified_external_wrench_feedback: true
   unified_external_wrench_feedback_gain: 0.2
+  bridge_support_gain: 0.6       # used only with bridge_cart.launch compensate_load:=true
+  bridge_force_limit: 8.0        # N, reject estimates outside the cart experiment envelope
+  bridge_radius_limit: 0.85      # m from assembly CoG in the deck plane
   unified_external_wrench_feedback_task_weight: 0.05  # LF-style soft task-space disturbance rejection
   unified_external_wrench_feedback_settle_pos: 0.08   # [m/rad], learn observer bias only near hover equilibrium
   unified_external_wrench_feedback_settle_vel: 0.12   # [m/s, rad/s], learn observer bias only when slow

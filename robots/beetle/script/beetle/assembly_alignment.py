@@ -30,6 +30,7 @@ def connector_matrix(xyz, rpy):
 
 
 class DockingMotion:
+    ARM_OFF = 0
     HOVER = 5
 
     def __init__(self, leader, follower, attach_dir=1):
@@ -66,6 +67,7 @@ class DockingMotion:
         self.flight = {}
         self.command_lock = threading.RLock()
         self.started = False
+        self.ground_docking = False
         self.aborted = False
         self.holding = False
         self.last_pose = None
@@ -79,10 +81,46 @@ class DockingMotion:
         self.flight[robot] = msg.data
 
     def ready(self):
-        good = all(self.flight.get(robot) == self.HOVER for robot in (self.leader, self.follower))
-        if self.started and not good:
+        if self.aborted:
+            return False
+        states = [self.flight.get(robot) for robot in (self.leader, self.follower)]
+        grounded = all(state in (None, self.ARM_OFF) for state in states)
+        if self.ground_docking:
+            if not grounded:
+                self.abort(reason='flight state changed during ground docking')
+                return False
+            if self.guidance.phase == 'complete':
+                pose = self.ground_interface_pose()
+                return pose is not None and self.guidance.at_contact(*pose)
+            return True
+        if all(state == self.HOVER for state in states):
+            return True
+        if self.started:
             self.abort(reason='left HOVER')
-        return good and not self.aborted
+        elif grounded:
+            pose = self.ground_interface_pose()
+            if pose is not None and self.guidance.prealigned(*pose):
+                self.ground_docking = True
+                return True
+        return False
+
+    def ground_interface_pose(self):
+        # A manually positioned pair only needs the relative TF of its two roots.
+        try:
+            roots = transform_matrix(*self.listener.lookupTransform(
+                self.leader+'/root', self.follower+'/root', rospy.Time(0)))
+            relative = np.linalg.solve(self.leader_connector, roots @ self.follower_connector)
+            if not np.all(np.isfinite(relative)):
+                raise ValueError('non-finite docking TF')
+            position = relative[:3, 3].copy()
+            position[0] *= self.direction
+            angles = tf.transformations.euler_from_matrix(relative)
+            rospy.loginfo_throttle(1, '[Docking] ground %s -> %s: gap=%.3f y=%.3f z=%.3f relative_rpy_deg=%s' %
+                                   (self.follower, self.leader, *position, np.degrees(angles).round(1).tolist()))
+            return position, angles
+        except (tf.Exception, ValueError, np.linalg.LinAlgError) as exc:
+            rospy.logwarn_throttle(1, '[Docking] waiting for relative ground TF: %s' % exc)
+            return None
 
     def abort(self, _msg=None, reason='operator interruption'):
         with self.command_lock:
@@ -154,6 +192,15 @@ class DockingMotion:
             self.rate.sleep()
             return 'aborted' if self.aborted else self.guidance.phase
         self.started = True
+        if self.ground_docking:
+            pose = self.ground_interface_pose()
+            if pose is not None:
+                if self.guidance.phase == 'prealign' and self.guidance.prealigned(*pose):
+                    self.guidance.phase = 'approach'
+                elif self.guidance.phase == 'approach' and self.guidance.at_contact(*pose):
+                    self.guidance.phase = 'complete'
+            self.rate.sleep()
+            return self.guidance.phase
         try:
             position, trajectory, angles, baselinks = self.snapshot()
         except (tf.Exception, ValueError, np.linalg.LinAlgError) as exc:

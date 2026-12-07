@@ -101,6 +101,11 @@ catkin_install_python(PROGRAMS
   script/demos/aerial_pushing_demo/force_sensor_auto_calib.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
+catkin_install_python(PROGRAMS
+  script/demos/bridge_demo/bridge_cart.py
+  script/demos/bridge_demo/bridge_load_estimator.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
+)
 
 # rostest provides the ROS master required by the allocation fixture's NodeHandle.
 if(CATKIN_ENABLE_TESTING)

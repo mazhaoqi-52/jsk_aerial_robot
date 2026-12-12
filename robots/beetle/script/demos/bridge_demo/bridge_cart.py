@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 
 import math
+import time
 
+import numpy as np
 import rospy
 from gazebo_msgs.msg import ODEJointProperties
-from gazebo_msgs.srv import DeleteModel, GetModelState, SetJointProperties, SpawnModel
-from geometry_msgs.msg import PointStamped, Pose, PoseStamped
+from gazebo_msgs.srv import DeleteModel, GetLinkState, GetModelState, SetJointProperties, SpawnModel
+from geometry_msgs.msg import Point, PointStamped, Pose, PoseStamped
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64
+from tf.transformations import quaternion_matrix
 
 
 DECK_HALF_LENGTH = 0.26  # BEETLE base_link collision box
@@ -91,11 +94,16 @@ def checked(response):
     return response
 
 
+def position_array(position):
+    return np.array([position.x, position.y, position.z])
+
+
 class BridgeCart:
     def __init__(self):
         ids = rospy.get_param("~module_ids", "").strip()
         if not ids:
-            ids = rospy.get_param("/beetle/n_module_test/module_ids", "")
+            ids = (rospy.get_param("/beetle_bridge_scene/module_ids", "") or
+                   rospy.get_param("/beetle/n_module_test/module_ids", ""))
         module_ids = [part.strip() for part in ids.split(",")]
         if any(not part.isdecimal() or int(part) < 1 for part in module_ids):
             raise ValueError("Set module_ids to the docked BEETLE IDs, e.g. module_ids:=1,2,3")
@@ -121,6 +129,7 @@ class BridgeCart:
         self.pose_pub = rospy.Publisher("~pose", PoseStamped, queue_size=10)
         self.speed_pub = rospy.Publisher("~deck_speed", Float64, queue_size=10)
         self.get_state = self.service("get_model_state", GetModelState)
+        self.get_link_state = self.service("get_link_state", GetLinkState)
         self.spawn = self.service("spawn_sdf_model", SpawnModel)
         self.delete = self.service("delete_model", DeleteModel)
         self.set_joint = self.service("set_joint_properties", SetJointProperties)
@@ -139,6 +148,22 @@ class BridgeCart:
                 checked(self.delete(self.name))
             except (rospy.ServiceException, RuntimeError) as error:
                 rospy.logwarn("BEETLE bridge: could not remove %s: %s", self.name, error)
+
+    def find_supported_modules(self):
+        # Gazebo's model-state service addresses the independent hover models.
+        # The supported bridge exposes scoped links under one articulated model.
+        deadline = time.monotonic() + 10.0
+        while not rospy.is_shutdown():
+            scoped = [self.get_link_state(f"beetle_bridge::{name}::root", "world")
+                      for name in self.modules]
+            if all(result.success for result in scoped):
+                return {name: result.link_state.pose for name, result in zip(self.modules, scoped)}
+            if all(self.get_state(name, "world").success for name in self.modules):
+                return {}
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Could not find bridge modules: {', '.join(self.modules)}")
+            time.sleep(0.1)
+        raise rospy.ROSInterruptException()
 
     def measure_deck(self):
         reference = self.modules[0]
@@ -160,6 +185,38 @@ class BridgeCart:
         stop_x = right.x - left.x + DECK_HALF_LENGTH - self.wheelbase / 2.0 - 0.045
         rospy.loginfo("BEETLE bridge: deck order along +X is %s", ", ".join(ordered))
         return ordered[0], stop_x
+
+    def measure_supported_deck(self, poses):
+        half_length = float(rospy.get_param("/beetle_bridge_scene/deck_half_length", DECK_HALF_LENGTH))
+        if abs(self.start_x) + self.wheelbase / 2.0 >= half_length:
+            raise ValueError("Both cart axles must start inside the supported deck's first section")
+        rotations = {}
+        for name, pose in poses.items():
+            q = pose.orientation
+            rotations[name] = quaternion_matrix([q.x, q.y, q.z, q.w])[:3, :3]
+        forward = rotations[self.modules[0]][:2, 0].copy()
+        forward /= np.linalg.norm(forward)
+        centers = {name: position_array(pose.position) for name, pose in poses.items()}
+        ordered = sorted(poses, key=lambda name: forward @ centers[name][:2])
+        left = ordered[0]
+        ends = {}
+        for name in ordered:
+            rotation = rotations[name]
+            ends[name] = [centers[name] + rotation @ [x, 0.0, self.deck_z]
+                          for x in (-half_length, half_length)]
+        for a, b in zip(ordered, ordered[1:]):
+            gap = forward @ (ends[b][0] - ends[a][1])[:2]
+            if gap > WHEEL_RADIUS:
+                raise RuntimeError(f"Deck gap {a}–{b} is {gap:.3f} m. Check docking before spawning the cart.")
+
+        # Use a fixed world-horizontal direction for travel. Measuring against
+        # the pitch of the left module makes progress and fall detection move with it.
+        start = centers[left] + rotations[left] @ [self.start_x, 0.0, self.deck_z + WHEEL_RADIUS + 0.004]
+        pose = Pose(position=Point(*start), orientation=poses[left].orientation)
+        stop_x = forward @ ends[ordered[-1]][1][:2] - self.wheelbase / 2.0 - 0.045
+        min_height = min(point[2] for pair in ends.values() for point in pair) - WHEEL_RADIUS / 2.0
+        rospy.loginfo("BEETLE bridge: supported deck order along +X is %s", ", ".join(ordered))
+        return left, pose, forward, stop_x, min_height
 
     def command_wheels(self, linear_speed):
         # An ODE velocity motor uses joint effort limited by fmax. The wheel's
@@ -186,8 +243,12 @@ class BridgeCart:
         self.midpoint_pub.publish(point)
 
     def run(self):
+        supported = self.find_supported_modules()
         ready_topic = rospy.get_param("~observer_ready_topic", "")
         if ready_topic:
+            if supported:
+                raise ValueError("Observer load estimation is for hover. Use estimate_load:=false "
+                                 "and compensate_load:=false for bridge_sim.")
             rospy.loginfo("BEETLE bridge: waiting for empty-bridge observer bias")
             try:
                 rospy.wait_for_message(ready_topic, Bool, timeout=rospy.get_param("~observer_timeout", 31.0))
@@ -196,15 +257,21 @@ class BridgeCart:
             except rospy.ROSException as error:
                 raise RuntimeError("No unloaded observer baseline. Check that unified hover is publishing "
                                    "/assemble/formation_observer/est_ext_wrench, or use estimate_load:=false.") from error
-        left, stop_x = self.measure_deck()
-        pose = Pose()
-        pose.position.x = self.start_x
-        pose.position.z = self.deck_z + WHEEL_RADIUS + 0.004
-        pose.orientation.w = 1.0
+        forward = None
+        if supported:
+            left, pose, forward, stop_x, min_height = self.measure_supported_deck(supported)
+            reference = "world"
+        else:
+            left, stop_x = self.measure_deck()
+            pose = Pose()
+            pose.position.x = self.start_x
+            pose.position.z = self.deck_z + WHEEL_RADIUS + 0.004
+            pose.orientation.w = 1.0
+            reference, min_height = left, self.deck_z
         if self.encoder_namespace:
             self.encoder_sub = rospy.Subscriber("~joint_states", JointState, self.publish_midpoint,
                                                 callback_args=left + "/root", queue_size=1)
-        checked(self.spawn(self.name, cart_sdf(self.mass, self.wheelbase, self.encoder_namespace), "", pose, left))
+        checked(self.spawn(self.name, cart_sdf(self.mass, self.wheelbase, self.encoder_namespace), "", pose, reference))
         self.spawned = True
         self.command_wheels(0.0)
         rospy.loginfo("BEETLE bridge: spawned %.3f kg cart on %s with target speed %.3f m/s",
@@ -217,21 +284,22 @@ class BridgeCart:
         command = 0.0
         stopped = self.speed == 0.0
         while not rospy.is_shutdown():
-            relative_pose = checked(self.get_state(self.name, left)).pose
+            state = checked(self.get_state(self.name, reference))
+            position = state.pose.position
             stamp = rospy.Time.now()
             if self.pose_pub.get_num_connections():
-                world_state = checked(self.get_state(self.name, "world"))
+                world_state = state if supported else checked(self.get_state(self.name, "world"))
                 self.pose_pub.publish(PoseStamped(header=world_state.header, pose=world_state.pose))
-            x = relative_pose.position.x
+            x = position.x if forward is None else forward @ [position.x, position.y]
             if last_stamp is not None and stamp > last_stamp:
                 self.speed_pub.publish((x - last_x) / (stamp - last_stamp).to_sec())
             last_stamp, last_x = stamp, x
             if not stopped and stamp >= drive_at:
                 remaining = stop_x - x
-                if remaining <= 0.01 or relative_pose.position.z < self.deck_z:
+                if remaining <= 0.01 or position.z < min_height:
                     stopped = True
                     self.command_wheels(0.0)
-                    rospy.loginfo("BEETLE bridge: stopped wheel drive at x=%.3f m from %s", x, left)
+                    rospy.loginfo("BEETLE bridge: stopped wheel drive at x=%.3f m in %s", x, reference)
                 else:
                     target = min(self.speed, 0.3 * (stamp - drive_at).to_sec(), 2.0 * remaining)
                     if abs(target - command) >= 0.002 or (command == 0.0 and target > 0.0):

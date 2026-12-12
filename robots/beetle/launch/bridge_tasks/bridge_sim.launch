@@ -1,0 +1,22 @@
+<launch>
+  <arg name="module_ids" default="1,2,3" />
+  <arg name="gui" default="true" />
+  <arg name="pitch_stiffness" default="400.0" doc="Uncalibrated pitch stiffness in N m/rad." />
+  <arg name="pitch_damping" default="8.0" doc="Uncalibrated pitch damping in N m s/rad." />
+  <!-- Keep the right support easier to slide than the left without empty-bridge creep. -->
+  <arg name="right_support_friction" default="0.20" doc="Longitudinal friction at the right support." />
+
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="gui" value="$(arg gui)" />
+    <arg name="paused" value="true" />
+    <arg name="use_sim_time" value="true" />
+  </include>
+
+  <node pkg="beetle" type="bridge_scene.py" name="beetle_bridge_scene" output="screen">
+    <param name="module_ids" type="str" value="$(arg module_ids)" />
+    <param name="pitch_stiffness" value="$(arg pitch_stiffness)" />
+    <param name="pitch_damping" value="$(arg pitch_damping)" />
+    <param name="right_support_friction" value="$(arg right_support_friction)" />
+    <param name="module_urdf" command="$(find xacro)/xacro $(find beetle)/robots/beetle.urdf.xacro" />
+  </node>
+</launch>

@@ -2,15 +2,15 @@
 
 ## 运行
 
-先在 Gazebo Classic 中手动完成直线合体，并让整队恢复水平悬停。默认桥面取标准 BEETLE 模型的顶面碰撞盒。在已加载同一 ROS workspace 的新终端运行下面的命令。
+先用 `roslaunch beetle bridge_sim.launch` 启动两端落座的柔性桥。在已加载同一 ROS workspace 的另一个终端运行下面的命令。
 
 ```bash
 roslaunch beetle bridge_cart.launch module_ids:=1,2,3 mass:=0.40 speed:=0.10
 ```
 
-`mass` 是小车及四轮的总质量，单位 kg。`speed` 是目标滚动速度，单位 m/s。`speed:=0` 可做单点配重实验。`module_ids` 填实际合体成员，顺序任意。从 `n_module_test.launch` 启动时可以省略它。小车从沿模块 `+X` 排序得到的第一个模块出发，驶过接缝后在末端模块上刹车。用 `wheelbase`、`start_x` 和 `deck_z` 调整轴距、首模块内的起点和桥面离模型原点的高度，单位 m。停止 launch 会删除这一轮由它生成的小车。
+`mass` 是小车及四轮的总质量，单位 kg。`speed` 是目标滚动速度，单位 m/s。`speed:=0` 可做单点配重实验。`module_ids` 填实际合体成员，顺序任意。从 `bridge_sim.launch` 或 `n_module_test.launch` 启动时可以省略它。小车从沿模块 `+X` 排序得到的第一个模块出发，驶过接缝后在末端模块上刹车。用 `wheelbase`、`start_x` 和 `deck_z` 调整轴距、首模块内的起点和桥面离模型原点的高度，单位 m。停止 launch 会删除这一轮由它生成的小车。
 
-默认先用 formation-wide observer 做空桥标定，再生成小车。完成 LF 对照或只测试小车时，加 `estimate_load:=false`。做空桥标定时，先完成统一控制切换并等悬停稳定。如果改了顶板或电池配置，分别校准用于生成小车的 `deck_z` 和用于估计的 `deck_height_above_cog`。
+默认直接生成小车。对已在悬停的合体桥，可加 `estimate_load:=true` 启用 formation-wide observer 载荷诊断。启用诊断或补偿时，小车会等待空桥标定，因此应先完成统一控制切换并等待悬停稳定。如果改了顶板或电池配置，分别校准用于生成小车的 `deck_z` 和用于估计的 `deck_height_above_cog`。
 
 ## Unified 悬停载荷补偿
 
@@ -33,7 +33,7 @@ rosbag record /assemble/formation_observer/est_ext_wrench /assemble/cog/odom \
   /beetle_bridge/cart/pose /beetle_bridge/cart/deck_speed
 ```
 
-`cart/pose` 是 Gazebo 世界坐标下的小车轴间中点，`deck_speed` 是相对首模块的实际纵向速度。离线将轴间中点用 `/assemble/cog/odom` 投影到组合体坐标，便于比较匀速时的纵向估计和过缝时的变化。需要直接验证过缝时的压力中心，可用 Gazebo 记录各轮的法向接触力和接触点，再对接触点做力加权。轴间中点和压力中心会随前后轮分压变化而分开。
+`cart/pose` 是 Gazebo 世界坐标下的小车轴间中点。落座桥的 `deck_speed` 沿生成小车时确定的水平桥轴计算，悬停桥则使用相对首模块的纵向速度。对悬停桥，可离线将轴间中点用 `/assemble/cog/odom` 投影到组合体坐标，便于比较匀速时的纵向估计和过缝时的变化。需要直接验证过缝时的压力中心，可用 Gazebo 记录各轮的法向接触力和接触点，再对接触点做力加权。轴间中点和压力中心会随前后轮分压变化而分开。
 
 ## 第一版估计
 
@@ -48,7 +48,7 @@ $$
 
 ## Gazebo 对照结果
 
-三台模块按 0.52 m 间距地面合体，切换 unified QP，空桥悬停后加入 0.40 kg 小车，以 0.10 m/s 沿桥面行驶。下表来自用 `bridge_cart.launch` 分别关闭和开启补偿的两次独立仿真。以首次车轮接触为 0 s，使用前 1.0 至 0.1 s 的空桥平均高度和姿态作为各自基准。
+三台模块按 0.52 m 间距地面合体，切换 unified QP，空桥悬停后加入 0.40 kg 小车，以 0.10 m/s 沿桥面行驶。下表来自两次均启用载荷诊断的悬停仿真，分别关闭和开启补偿。以首次车轮接触为 0 s，使用前 1.0 至 0.1 s 的空桥平均高度和姿态作为各自基准。
 
 | 相对空桥悬停的偏差 | 关闭补偿 | 开启补偿 |
 | --- | ---: | ---: |

@@ -104,6 +104,7 @@ catkin_install_python(PROGRAMS
 catkin_install_python(PROGRAMS
   script/demos/bridge_demo/bridge_cart.py
   script/demos/bridge_demo/bridge_load_estimator.py
+  script/demos/bridge_demo/bridge_scene.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

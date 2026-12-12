@@ -1,6 +1,6 @@
 <launch>
-  <!-- Start separately after docking and settling in hover in Gazebo Classic. -->
-  <arg name="module_ids" default="" doc="Formation members, e.g. 3,1,2. Empty uses n_module_test's selection." />
+  <!-- Start after bridge_sim or after docking independent Beetle models. -->
+  <arg name="module_ids" default="" doc="Formation members, e.g. 3,1,2. Empty uses the launching scene's selection." />
   <arg name="mass" default="0.40" doc="Total cart mass in kg, including wheels." />
   <arg name="speed" default="0.10" doc="Target rolling speed in m/s along module +X. Zero parks the cart." />
   <arg name="wheelbase" default="0.24" doc="Simulated front-to-rear axle spacing in m." />
@@ -8,7 +8,7 @@
   <arg name="start_x" default="-0.06" doc="Initial cart center relative to the leftmost module in m." />
   <arg name="deck_z" default="0.178" doc="Deck height above the Gazebo module origin in m." />
   <arg name="model_name" default="beetle_bridge_cart" />
-  <arg name="estimate_load" default="true" doc="Enable the diagnostic estimate. Set false for LF-only runs." />
+  <arg name="estimate_load" default="false" doc="Enable observer-based load diagnostics for the hovering bridge." />
   <arg name="compensate_load" default="false" doc="Send the estimated normal load to the unified hover controller." />
   <arg name="bias_duration" default="3.0" doc="Amount of unloaded observer data to collect in simulation seconds." />
   <arg name="deck_height_above_cog" default="0.10" doc="Deck plane z relative to the observer's unloaded assembly CoG in m." />

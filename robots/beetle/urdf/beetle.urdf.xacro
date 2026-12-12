@@ -36,12 +36,26 @@
           <mesh filename="package://beetle/urdf/mesh/base_link_hyper.dae"/>
         </geometry>
       </visual>
-      <collision>
-        <origin xyz="0 0 0.0575" rpy="0 0 0"/>
+      <collision name="body_collision">
+        <!-- Keep the deck at z=0.178 and leave the underside open below z=0.045. -->
+        <origin xyz="0 0 0.1115" rpy="0 0 0"/>
         <geometry>
-          <box size="0.52 0.52 0.241"/>
+          <box size="0.52 0.52 0.133"/>
         </geometry>
       </collision>
+      <!-- Foot posts fitted to the outer soles in base_link_hyper.dae. -->
+      <xacro:macro name="beetle_foot_collision" params="name x y">
+        <collision name="foot_${name}">
+          <origin xyz="${x} ${y} -0.0405" rpy="0 0 0"/>
+          <geometry>
+            <cylinder radius="0.0058" length="0.045"/>
+          </geometry>
+        </collision>
+      </xacro:macro>
+      <xacro:beetle_foot_collision name="front_left" x="0.2406" y="0.2406"/>
+      <xacro:beetle_foot_collision name="front_right" x="0.2406" y="-0.2406"/>
+      <xacro:beetle_foot_collision name="rear_left" x="-0.2406" y="0.2406"/>
+      <xacro:beetle_foot_collision name="rear_right" x="-0.2406" y="-0.2406"/>
     </link>
 
     <xacro:damping_factor link="base_link"/>

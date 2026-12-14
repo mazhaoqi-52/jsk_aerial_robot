@@ -22,7 +22,6 @@ constexpr double kSupportHeightTolerance = 0.025;
 constexpr double kSupportTravelTolerance = 0.035;
 constexpr double kMinBankReaction = 20.0;
 constexpr double kBendingMargin = 0.10;
-constexpr double kRotorStep = 1.25;
 
 bool current(const ros::Time& stamp, const ros::Time& now, double max_age)
 {
@@ -220,20 +219,20 @@ bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& 
     }
   }
   Eigen::VectorXd target = previous;
-  if (!beetle::allocateBridgeThrust(balance, rotors, limits, target)) return fail("no feasible supported allocation");
+  if (!beetle::allocateBridgeThrust(balance, rotors, limits, previous, alloc_rate_weight_, target)) {
+    return fail("no feasible supported allocation");
+  }
   const Eigen::MatrixXd pitch_per_moment = beetle::bridgePitchPerMoment(
       lengths, Eigen::VectorXd::Constant(cuts.size(), bridge_pitch_stiffness_));
   const Eigen::VectorXd pitch_offset = pitch - pitch_per_moment *
       (balance.interface_moment + balance.moment_per_thrust * previous);
-  const bool refined = beetle::levelBridgeDeck(balance, rotors, limits, pitch_offset,
-                                             pitch_per_moment, kBendingMargin, target);
-  const double peak_change = (target - previous).cwiseAbs().maxCoeff();
-  if (peak_change > kRotorStep) target = previous + (kRotorStep / peak_change) * (target - previous);
+  const bool refined = beetle::levelBridgeDeck(balance, rotors, limits, pitch_offset, pitch_per_moment,
+                                              kBendingMargin, previous, alloc_rate_weight_, target);
   const Eigen::VectorXd reactions = balance.foot_force + balance.foot_per_thrust * target;
   if (reactions(2) + reactions(5) < kMinBankReaction - 1e-3 ||
       reactions(8) + reactions(11) < kMinBankReaction - 1e-3 ||
       std::min({reactions(2), reactions(5), reactions(8), reactions(11)}) < -1e-3) {
-    return fail("insufficient support reaction while changing thrust");
+    return fail("insufficient support reaction");
   }
 
   if (bridge_plan_ids_.empty()) bridge_initial_feet_ = feet;

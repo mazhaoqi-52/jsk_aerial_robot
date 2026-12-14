@@ -55,10 +55,13 @@ bool enforceActuatorLimits(const std::vector<BridgeRotor>& rotors, Eigen::Vector
 bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& rotors,
                   const BridgeThrustLimits& limits, const Eigen::VectorXd& response,
                   const Eigen::MatrixXd& response_per_thrust, double bending_limit,
-                  double shear_limit, Eigen::VectorXd& target)
+                  double shear_limit, const Eigen::VectorXd& previous, double rate_weight,
+                  Eigen::VectorXd& target)
 {
   const Eigen::Index count = rotors.size();
   const Eigen::Index components = 2 * count;
+  if (previous.size() != components || !previous.allFinite() ||
+      !std::isfinite(rate_weight) || rate_weight < 0.0) return false;
   const Eigen::Index peak = components;
   Constraints C{peak + 1, {}, {}, {}};
   const double inf = OsqpEigen::INFTY;
@@ -126,7 +129,9 @@ bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& ro
 
   Eigen::SparseMatrix<double> hessian(C.variables, C.variables);
   Eigen::VectorXd gradient = Eigen::VectorXd::Zero(C.variables);
-  for (Eigen::Index i = 0; i < peak; ++i) hessian.insert(i, i) = 5e-3;
+  // OSQP uses 0.5 * f' P f + q' f. The peak variable is not a rotor component.
+  for (Eigen::Index i = 0; i < peak; ++i) hessian.insert(i, i) = 5e-3 + rate_weight;
+  gradient.head(components) = -rate_weight * previous;
   gradient(peak) = 1.0;
   Eigen::MatrixXd dense(C.rows.size(), C.variables);
   for (std::size_t i = 0; i < C.rows.size(); ++i) dense.row(i) = C.rows[i];
@@ -140,7 +145,8 @@ bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& ro
   solver.settings()->setPolish(true);
   solver.settings()->setMaxIteraction(9000);
   solver.settings()->setAbsoluteTolerance(1e-5);
-  solver.settings()->setRelativeTolerance(2e-5);
+  // Keep relative residuals below the 1 mN reaction check under heavy loads.
+  solver.settings()->setRelativeTolerance(2e-6);
   solver.data()->setNumberOfVariables(C.variables);
   solver.data()->setNumberOfConstraints(C.rows.size());
   if (!solver.data()->setHessianMatrix(hessian) || !solver.data()->setGradient(gradient) ||
@@ -255,10 +261,11 @@ bool computeBridgeBalance(const std::array<Eigen::Vector3d, 4>& feet, const std:
 }
 
 bool allocateBridgeThrust(const BridgeBalance& model, const std::vector<BridgeRotor>& rotors,
-                          const BridgeThrustLimits& limits, Eigen::VectorXd& target)
+                          const BridgeThrustLimits& limits, const Eigen::VectorXd& previous,
+                          double rate_weight, Eigen::VectorXd& target)
 {
   return minimizePeak(model, rotors, limits, model.interface_moment, model.moment_per_thrust,
-                      limits.max_bending, limits.max_shear, target);
+                      limits.max_bending, limits.max_shear, previous, rate_weight, target);
 }
 
 Eigen::MatrixXd bridgePitchPerMoment(const Eigen::VectorXd& segment_lengths,
@@ -277,7 +284,7 @@ Eigen::MatrixXd bridgePitchPerMoment(const Eigen::VectorXd& segment_lengths,
 bool levelBridgeDeck(const BridgeBalance& model, const std::vector<BridgeRotor>& rotors,
                      const BridgeThrustLimits& limits, const Eigen::VectorXd& pitch_at_zero_moment,
                      const Eigen::MatrixXd& pitch_per_moment, double allowed_bending_increase,
-                     Eigen::VectorXd& target)
+                     const Eigen::VectorXd& previous, double rate_weight, Eigen::VectorXd& target)
 {
   const double bending_limit = std::min(limits.max_bending, allowed_bending_increase +
       (model.interface_moment + model.moment_per_thrust * target).cwiseAbs().maxCoeff());
@@ -288,7 +295,7 @@ bool levelBridgeDeck(const BridgeBalance& model, const std::vector<BridgeRotor>&
   const Eigen::MatrixXd response = pitch_per_moment * model.moment_per_thrust;
   Eigen::VectorXd leveled = target;
   if (!minimizePeak(model, rotors, limits, rad_to_deg * offset, rad_to_deg * response,
-                    bending_limit, shear_limit, leveled)) return false;
+                    bending_limit, shear_limit, previous, rate_weight, leveled)) return false;
   if ((offset + response * leveled).cwiseAbs().maxCoeff() >=
       (offset + response * target).cwiseAbs().maxCoeff() - 1e-5) return false;
   target = leveled;

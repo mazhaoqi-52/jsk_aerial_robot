@@ -58,8 +58,10 @@ bool computeBridgeBalance(const std::array<Eigen::Vector3d, 4>& feet, const std:
                           const std::vector<BridgePointLoad>& loads, const std::vector<BridgeRotor>& rotors,
                           BridgeBalance& model);
 
+// Both stages penalize changes from the last command in the rotor basis.
 bool allocateBridgeThrust(const BridgeBalance& model, const std::vector<BridgeRotor>& rotors,
-                          const BridgeThrustLimits& limits, Eigen::VectorXd& target);
+                          const BridgeThrustLimits& limits, const Eigen::VectorXd& previous,
+                          double rate_weight, Eigen::VectorXd& target);
 
 Eigen::MatrixXd bridgePitchPerMoment(const Eigen::VectorXd& segment_lengths,
                                    const Eigen::VectorXd& pitch_stiffness);
@@ -67,5 +69,5 @@ Eigen::MatrixXd bridgePitchPerMoment(const Eigen::VectorXd& segment_lengths,
 bool levelBridgeDeck(const BridgeBalance& model, const std::vector<BridgeRotor>& rotors,
                      const BridgeThrustLimits& limits, const Eigen::VectorXd& pitch_at_zero_moment,
                      const Eigen::MatrixXd& pitch_per_moment, double allowed_bending_increase,
-                     Eigen::VectorXd& target);
+                     const Eigen::VectorXd& previous, double rate_weight, Eigen::VectorXd& target);
 }

@@ -38,6 +38,7 @@
 */
 
 #include <aerial_robot_simulation/simulation_attitude_controller.h>
+#include <algorithm>
 #include <angles/angles.h>
 #include <pluginlib/class_list_macros.h>
 
@@ -59,6 +60,8 @@ bool SimulationAttitudeController::init(hardware_interface::SpinalInterface *rob
   std::string robot_ns = n.getNamespace().substr(0, index);
   ros::NodeHandle n_robot = ros::NodeHandle(robot_ns);
   controller_core_->init(&n_robot, robot->getEstimatorPtr());
+  n_robot.param("navigation/bridge_mode", bridge_mode_, false);
+  n_robot.param("motor_info/min_thrust", bridge_idle_thrust_, 0.0);
 
   std::string full_param;
   if (n.searchParam("estimation/mode", full_param))
@@ -87,10 +90,11 @@ void SimulationAttitudeController::starting(const ros::Time& time)
 
 void SimulationAttitudeController::update(const ros::Time& time, const ros::Duration& period)
 {
-  /* freeze the attitude estimator while touching the ground, since the bad contact simulation performance in gazebo */
-  spinal_interface_->onGround(!controller_core_->getAttController().getIntegrateFlag());
+  auto& attitude_controller = controller_core_->getAttController();
+  // Keep live attitude feedback for the bridge, which stays on its supports.
+  spinal_interface_->onGround(!bridge_mode_ && !attitude_controller.getIntegrateFlag());
 
-  if(debug_mode_)
+  if(debug_mode_ && !bridge_mode_)
     {
       for(int i = 0; i < motor_num_; i++)
         {
@@ -113,7 +117,11 @@ void SimulationAttitudeController::update(const ros::Time& time, const ros::Dura
       std::stringstream joint_no;
       joint_no << i + 1;
       hardware_interface::RotorHandle rotor = spinal_interface_->getHandle(std::string("rotor") + joint_no.str());
-      rotor.setForce(controller_core_->getAttController().getForce(i));
+      double thrust = attitude_controller.getForce(i);
+      // Gazebo uses force directly, so model the calibrated PWM idle floor explicitly.
+      if(bridge_mode_ && attitude_controller.getPwm(i) > IDLE_DUTY)
+        thrust = std::max(thrust, bridge_idle_thrust_);
+      rotor.setForce(thrust);
     }
 }
 

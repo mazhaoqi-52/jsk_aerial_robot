@@ -1,10 +1,14 @@
 <launch>
-  <arg name="module_ids" default="1,2,3" />
+  <arg name="module_ids" default="1,2,3" doc="Standard Beetle IDs in bridge order from left to right." />
   <arg name="gui" default="true" />
-  <arg name="pitch_stiffness" default="400.0" doc="Uncalibrated pitch stiffness in N m/rad." />
-  <arg name="pitch_damping" default="8.0" doc="Uncalibrated pitch damping in N m s/rad." />
-  <!-- Keep the right support easier to slide than the left without empty-bridge creep. -->
+  <arg name="pitch_stiffness" default="400.0" doc="Pitch stiffness in N m/rad." />
+  <arg name="pitch_damping" default="8.0" doc="Pitch damping in N m s/rad." />
+  <arg name="pitch_limit_deg" default="15.0" doc="Symmetric limit of each pitch joint in degrees." />
   <arg name="right_support_friction" default="0.20" doc="Longitudinal friction at the right support." />
+  <!-- Match the standard Beetle docking spacing and start 1 mm above the supports.
+       bridge_scene.py checks the positions against the robot description before attaching. -->
+  <arg name="module_spacing" value="0.52" />
+  <arg name="spawn_z" value="0.664" />
 
   <include file="$(find gazebo_ros)/launch/empty_world.launch">
     <arg name="gui" value="$(arg gui)" />
@@ -12,11 +16,24 @@
     <arg name="use_sim_time" value="true" />
   </include>
 
-  <node pkg="beetle" type="bridge_scene.py" name="beetle_bridge_scene" output="screen">
+  <include file="$(find beetle)/launch/assembly_tasks/n_module_test.launch">
+    <arg name="module_ids" value="$(arg module_ids)" />
+    <arg name="dx" value="$(arg module_spacing)" />
+    <arg name="spawn_z" value="$(arg spawn_z)" />
+    <arg name="headless" value="true" />
+    <arg name="launch_gazebo_for_first" value="false" />
+    <arg name="end_effector_model" value="beetle" />
+    <arg name="bridge_mode" value="true" />
+    <arg name="bridge_pitch_stiffness" value="$(arg pitch_stiffness)" />
+    <arg name="bridge_right_friction" value="$(arg right_support_friction)" />
+  </include>
+
+  <node pkg="beetle" type="bridge_scene.py" name="beetle_bridge_scene" output="screen" required="true">
     <param name="module_ids" type="str" value="$(arg module_ids)" />
+    <param name="module_spacing" value="$(arg module_spacing)" />
     <param name="pitch_stiffness" value="$(arg pitch_stiffness)" />
     <param name="pitch_damping" value="$(arg pitch_damping)" />
+    <param name="pitch_limit_deg" value="$(arg pitch_limit_deg)" />
     <param name="right_support_friction" value="$(arg right_support_friction)" />
-    <param name="module_urdf" command="$(find xacro)/xacro $(find beetle)/robots/beetle.urdf.xacro" />
   </node>
 </launch>

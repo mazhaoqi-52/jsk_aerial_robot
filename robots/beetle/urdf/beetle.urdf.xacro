@@ -2,7 +2,7 @@
 <robot
     xmlns:xacro="http://www.ros.org/wiki/xacro" name="beetle_link" >
 
-  <xacro:macro name="beetle_center_link" params="child1 child2 child3 child4">
+  <xacro:macro name="beetle_center_link" params="child1 child2 child3 child4 bridge_deck_gap">
     ## dummy
     <link name="root">
       <inertial>
@@ -40,7 +40,7 @@
         <!-- Keep the deck at z=0.178 and leave the underside open below z=0.045. -->
         <origin xyz="0 0 0.1115" rpy="0 0 0"/>
         <geometry>
-          <box size="0.52 0.52 0.133"/>
+          <box size="${0.52 - float(bridge_deck_gap)} 0.52 0.133"/>
         </geometry>
       </collision>
       <!-- Foot posts fitted to the outer soles in base_link_hyper.dae. -->

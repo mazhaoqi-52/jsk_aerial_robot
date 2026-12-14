@@ -37,6 +37,8 @@ namespace aerial_robot_navigation
                     double loop_du) override;
 
     void update() override;
+    bool getBridgeMode() const override { return bridge_mode_; }
+    bool getBridgePeersActive();
 
     inline void setTargetPosCandX( float value){  target_pos_candidate_.setX(value);}
     inline void setTargetPosCandY( float value){  target_pos_candidate_.setY(value);}
@@ -159,7 +161,7 @@ namespace aerial_robot_navigation
     std::map<int, bool> assembly_flags_;
     bool reconfig_flag_;
     bool current_assembled_;
-    bool control_flag_;
+    bool control_flag_ = false;
     bool leader_fix_flag_;
     std::vector<int> assembled_modules_ids_;
     int module_state_;
@@ -192,6 +194,7 @@ namespace aerial_robot_navigation
     bool was_unified_for_diag_ = false;
 
     void rosParamInit() override;
+    bool bridgeReady(bool starting) override;
     
     // Assembly CoG calculation and publishing
     virtual void calculateAndPublishAssemblyCoGOdom();
@@ -203,6 +206,14 @@ namespace aerial_robot_navigation
     virtual void naviCallback(const aerial_robot_msgs::FlightNavConstPtr & msg) override;
 
   private:
+    bool bridge_mode_ = false;
+    std::vector<ros::Subscriber> bridge_state_subs_;
+    std::mutex bridge_peer_states_mutex_;
+    std::map<int, std::pair<uint8_t, ros::Time>> bridge_peer_states_;
+    std::vector<int> bridge_active_ids_;
+    void bridgePeerStateCallback(const std_msgs::UInt8ConstPtr& msg, int id);
+    bool bridgePeersReady(const std::vector<int>& ids, bool allow_armed);
+
     void setAssemblyFinalTargetBaselinkRotCallback(const spinal::DesireCoordConstPtr & msg);
     void rotateContactPointFrame();
     boost::shared_ptr<BeetleRobotModel> beetle_robot_model_;

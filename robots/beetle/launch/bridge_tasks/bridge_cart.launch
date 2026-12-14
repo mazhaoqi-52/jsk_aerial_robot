@@ -1,6 +1,7 @@
 <launch>
   <!-- Start after bridge_sim or after docking independent Beetle models. -->
   <arg name="module_ids" default="" doc="Formation members, e.g. 3,1,2. Empty uses the launching scene's selection." />
+  <arg name="deck_mode" default="auto" doc="Detect bridge_sim automatically, or select supported or hover explicitly." />
   <arg name="mass" default="0.40" doc="Total cart mass in kg, including wheels." />
   <arg name="speed" default="0.10" doc="Target rolling speed in m/s along module +X. Zero parks the cart." />
   <arg name="wheelbase" default="0.24" doc="Simulated front-to-rear axle spacing in m." />
@@ -24,6 +25,7 @@
     </node>
     <node pkg="beetle" type="bridge_cart.py" name="cart" output="screen">
       <param name="module_ids" type="str" value="$(arg module_ids)" />
+      <param name="deck_mode" value="$(arg deck_mode)" />
       <param name="mass" value="$(arg mass)" />
       <param name="speed" value="$(arg speed)" />
       <param name="wheelbase" value="$(arg wheelbase)" />

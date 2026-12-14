@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import math
+import threading
 import time
 
 import numpy as np
@@ -14,6 +15,7 @@ from tf.transformations import quaternion_matrix
 
 
 DECK_HALF_LENGTH = 0.26  # BEETLE base_link collision box
+SUPPORTED_SCENE = "/beetle_bridge_scene"
 WHEEL_RADIUS = 0.055
 WHEEL_WIDTH = 0.024
 WHEEL_OFFSET_Y = 0.105
@@ -101,15 +103,27 @@ def position_array(position):
 class BridgeCart:
     def __init__(self):
         ids = rospy.get_param("~module_ids", "").strip()
+        self.deck_mode = rospy.get_param("~deck_mode", "auto")
+        if self.deck_mode not in ("auto", "supported", "hover"):
+            raise ValueError("deck_mode must be auto, supported, or hover")
+        ready_topic = SUPPORTED_SCENE + "/ready"
+        self.standard_supported = self.deck_mode == "supported" or (
+            self.deck_mode == "auto" and any(topic == ready_topic for topic, _ in rospy.get_published_topics()))
+        scene_ids = rospy.get_param(SUPPORTED_SCENE + "/module_ids", "")
         if not ids:
-            ids = (rospy.get_param("/beetle_bridge_scene/module_ids", "") or
-                   rospy.get_param("/beetle/n_module_test/module_ids", ""))
+            if self.standard_supported:
+                ids = scene_ids
+            else:
+                ids = rospy.get_param("/beetle/n_module_test/module_ids", "") or scene_ids
         module_ids = [part.strip() for part in ids.split(",")]
         if any(not part.isdecimal() or int(part) < 1 for part in module_ids):
             raise ValueError("Set module_ids to the docked BEETLE IDs, e.g. module_ids:=1,2,3")
         self.modules = [f"beetle{int(part)}" for part in module_ids]
         if len(self.modules) < 2 or len(set(self.modules)) != len(self.modules):
             raise ValueError("Set module_ids to at least two distinct docked BEETLE IDs")
+        if self.standard_supported and (not scene_ids or set(self.modules) != {
+                f"beetle{int(part)}" for part in scene_ids.split(",")}):
+            raise ValueError("Start bridge_sim with the same complete module list as the supported cart")
         self.mass = float(rospy.get_param("~mass", 0.40))
         self.speed = float(rospy.get_param("~speed", 0.10))
         self.wheelbase = float(rospy.get_param("~wheelbase", 0.24))
@@ -150,16 +164,35 @@ class BridgeCart:
                 rospy.logwarn("BEETLE bridge: could not remove %s: %s", self.name, error)
 
     def find_supported_modules(self):
-        # Gazebo's model-state service addresses the independent hover models.
-        # The supported bridge exposes scoped links under one articulated model.
+        if self.standard_supported:
+            ready = threading.Event()
+
+            def on_ready(message):
+                if message.data:
+                    ready.set()
+
+            sub = rospy.Subscriber(SUPPORTED_SCENE + "/ready", Bool, on_ready, queue_size=1)
+            try:
+                deadline = time.monotonic() + 45
+                while not ready.wait(0.1):
+                    if rospy.is_shutdown():
+                        raise rospy.ROSInterruptException()
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("The supported bridge scene did not finish starting")
+            finally:
+                sub.unregister()
+            return {name: checked(self.get_link_state(name + "::root", "world")).link_state.pose
+                    for name in self.modules}
+
+        # Legacy supported scenes stored the module links under a single Gazebo model.
         deadline = time.monotonic() + 10.0
         while not rospy.is_shutdown():
-            scoped = [self.get_link_state(f"beetle_bridge::{name}::root", "world")
-                      for name in self.modules]
-            if all(result.success for result in scoped):
-                return {name: result.link_state.pose for name, result in zip(self.modules, scoped)}
             if all(self.get_state(name, "world").success for name in self.modules):
                 return {}
+            if self.deck_mode == "auto":
+                scoped = [self.get_link_state(f"beetle_bridge::{name}::root", "world") for name in self.modules]
+                if all(result.success for result in scoped):
+                    return {name: result.link_state.pose for name, result in zip(self.modules, scoped)}
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Could not find bridge modules: {', '.join(self.modules)}")
             time.sleep(0.1)
@@ -187,7 +220,7 @@ class BridgeCart:
         return ordered[0], stop_x
 
     def measure_supported_deck(self, poses):
-        half_length = float(rospy.get_param("/beetle_bridge_scene/deck_half_length", DECK_HALF_LENGTH))
+        half_length = float(rospy.get_param(SUPPORTED_SCENE + "/deck_half_length", DECK_HALF_LENGTH))
         if abs(self.start_x) + self.wheelbase / 2.0 >= half_length:
             raise ValueError("Both cart axles must start inside the supported deck's first section")
         rotations = {}

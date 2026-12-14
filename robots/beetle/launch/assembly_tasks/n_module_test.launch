@@ -3,6 +3,10 @@
   <arg name="dx" default="1.0"
        doc="Initial Gazebo spawn spacing before assembly (m)" />
   <arg name="spawn_y" default="0.0" />
+  <arg name="spawn_z" default="0.0" />
+  <arg name="bridge_mode" default="false" />
+  <arg name="bridge_pitch_stiffness" default="400.0" />
+  <arg name="bridge_right_friction" default="0.20" />
   <arg name="spawn_yaw" default="0.0" />
   <arg name="center_formation" default="true" />
   <arg name="base_x" default="0.0" />
@@ -48,6 +52,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (0 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-0)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[0].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -63,6 +71,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (1 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-1)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[1].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -78,6 +90,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (2 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-2)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[2].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -93,6 +109,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (3 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-3)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[3].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -108,6 +128,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (4 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-4)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[4].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -123,6 +147,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (5 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-5)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[5].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -138,6 +166,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (6 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-6)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[6].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>
@@ -153,6 +185,10 @@
       <arg name="estimate_mode" value="1"/>
       <arg name="spawn_x"       value="$(eval ( (7 - (len(arg('module_ids').split(','))-1)/2.0) * float(arg('dx')) ) if str(arg('center_formation')).lower()=='true' else ( float(arg('base_x')) - (len(arg('module_ids').split(','))-1-7)*float(arg('dx')) ))"/>
       <arg name="spawn_y"       value="$(arg spawn_y)"/>
+      <arg name="spawn_z"       value="$(arg spawn_z)"/>
+      <arg name="bridge_mode"   value="$(arg bridge_mode)"/>
+      <arg name="bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)"/>
+      <arg name="bridge_right_friction" value="$(arg bridge_right_friction)"/>
       <arg name="spawn_yaw"     value="$(arg spawn_yaw)"/>
       <arg name="beetle_model"  value="$(eval arg('end_effector_model') if arg('module_ids').split(',')[7].strip() == str(arg('end_effector_module_id')) else 'beetle')"/>
     </include>

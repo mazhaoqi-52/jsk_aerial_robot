@@ -97,7 +97,7 @@ void BaseNavigator::batteryCheckCallback(const std_msgs::Float32ConstPtr &msg)
 
   float voltage = msg->data;
   /* consider the voltage drop */
-  if(getNaviState() == TAKEOFF_STATE || getNaviState() == HOVER_STATE)
+  if(!getBridgeMode() && (getNaviState() == TAKEOFF_STATE || getNaviState() == HOVER_STATE))
     voltage += ( (bat_resistance_voltage_rate_ * voltage +  bat_resistance_) * hovering_current_);
 
   float average_voltage = voltage / bat_cell_;
@@ -154,7 +154,7 @@ void BaseNavigator::batteryCheckCallback(const std_msgs::Float32ConstPtr &msg)
 
 void BaseNavigator::pathCallback(const nav_msgs::PathConstPtr & msg)
 {
-  if(getNaviState() != HOVER_STATE) return;
+  if(getNaviState() != HOVER_STATE || getBridgeMode()) return;
 
   generateNewTrajectory(msg->poses);
 }
@@ -162,7 +162,7 @@ void BaseNavigator::pathCallback(const nav_msgs::PathConstPtr & msg)
 
 void BaseNavigator::singleGoalCallback(const geometry_msgs::PoseStampedConstPtr & msg)
 {
-  if(getNaviState() != HOVER_STATE) return;
+  if(getNaviState() != HOVER_STATE || getBridgeMode()) return;
 
   if (traj_generator_ptr_.get() == nullptr)
     {
@@ -177,7 +177,7 @@ void BaseNavigator::singleGoalCallback(const geometry_msgs::PoseStampedConstPtr 
 
 void BaseNavigator::simpleMoveBaseGoalCallback(const geometry_msgs::PoseStampedConstPtr & msg)
 {
-  if(getNaviState() != HOVER_STATE) return;
+  if(getNaviState() != HOVER_STATE || getBridgeMode()) return;
 
   if (traj_generator_ptr_.get() == nullptr)
     {
@@ -193,7 +193,7 @@ void BaseNavigator::simpleMoveBaseGoalCallback(const geometry_msgs::PoseStampedC
 
 void BaseNavigator::naviCallback(const aerial_robot_msgs::FlightNavConstPtr & msg)
 {
-  if(getNaviState() != HOVER_STATE) return;
+  if(getNaviState() != HOVER_STATE || getBridgeMode()) return;
 
   gps_waypoint_ = false;
 
@@ -391,6 +391,10 @@ void BaseNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
   /* force landing && halt */
   if(joy_cmd.buttons[JOY_BUTTON_STOP] == 1)
     {
+      if (getBridgeMode()) {
+        requestForceLanding();
+        return;
+      }
       /* Force Landing in inflight mode: TAKEOFF_STATE/LAND_STATE/HOVER_STATE */
       if(!force_landing_flag_ && (getNaviState() == TAKEOFF_STATE || getNaviState() == LAND_STATE || getNaviState() == HOVER_STATE))
         {
@@ -435,6 +439,10 @@ void BaseNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
   /* landing */
   if(joy_cmd.buttons[JOY_BUTTON_CROSS_RIGHT] == 1 && joy_cmd.buttons[JOY_BUTTON_ACTION_SQUARE] == 1)
     {
+      if (getBridgeMode()) {
+        requestForceLanding();
+        return;
+      }
       if(force_att_control_flag_) return;
 
       if(getNaviState() == LAND_STATE) return;
@@ -447,6 +455,7 @@ void BaseNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
       return;
     }
 
+  if (getBridgeMode()) return;
   teleop_reset_time_ = teleop_reset_duration_ + ros::Time::now().toSec();
 
   if(joy_duplicated_flag_) return;
@@ -611,7 +620,29 @@ void BaseNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
 
 void BaseNavigator::update()
 {
-  if(force_att_control_flag_)
+  if (getBridgeMode()) {
+    const uint8_t state = getNaviState();
+    if (state != ARM_OFF_STATE && state != STOP_STATE) {
+      const ros::Time now = ros::Time::now();
+      const bool joystick_lost = check_joy_stick_heart_beat_ && joy_stick_heart_beat_ &&
+          now.toSec() - joy_stick_prev_time_ > joy_stick_heart_beat_du_;
+      if (state == LAND_STATE || low_voltage_flag_ || high_voltage_flag_ || joystick_lost ||
+          estimator_->getUnhealthLevel() == Sensor::UNHEALTH_LEVEL3) {
+        ROS_WARN("Stopping supported bridge after a land request or a health check failed");
+        requestForceLanding();
+      } else if (state == START_STATE && now.toSec() - bridge_arm_start_ > 5.0) {
+        uint8_t expected = START_STATE;
+        if (navi_state_.compare_exchange_strong(expected, STOP_STATE))
+          ROS_WARN("Supported bridge arming acknowledgment timed out");
+      }
+    }
+    if (bridge_takeoff_requested_.exchange(false) && getNaviState() == ARM_ON_STATE && bridgeReady(true)) {
+      uint8_t expected = ARM_ON_STATE;
+      if (navi_state_.compare_exchange_strong(expected, HOVER_STATE))
+        ROS_INFO("Supported bridge control active");
+    }
+  }
+  else if(force_att_control_flag_)
     {
       if(getNaviState() == LAND_STATE)
         {
@@ -647,7 +678,7 @@ void BaseNavigator::update()
     }
 
   /* sensor health check */
-  if(estimator_->getUnhealthLevel() == Sensor::UNHEALTH_LEVEL3 && !force_landing_flag_)
+  if(!getBridgeMode() && estimator_->getUnhealthLevel() == Sensor::UNHEALTH_LEVEL3 && !force_landing_flag_)
     {
       if(getNaviState() == TAKEOFF_STATE || getNaviState() == HOVER_STATE  || getNaviState() == LAND_STATE)
         ROS_WARN("Sensor Unhealth Level%d: force landing state", estimator_->getUnhealthLevel());
@@ -657,7 +688,7 @@ void BaseNavigator::update()
       force_landing_flag_ = true;
     }
 
-  if(getNaviState() == TAKEOFF_STATE || getNaviState() == HOVER_STATE)
+  if(!getBridgeMode() && (getNaviState() == TAKEOFF_STATE || getNaviState() == HOVER_STATE))
     {
       bool normal_land = false;
 
@@ -715,15 +746,22 @@ void BaseNavigator::update()
     {
     case START_STATE:
       {
+        // Serialize bridge arming with asynchronous STOP and Spinal acknowledgments.
+        std::unique_lock<std::mutex> lock(bridge_flight_config_mutex_, std::defer_lock);
+        const bool bridge = getBridgeMode();
+        if (bridge) {
+          lock.lock();
+          if (getNaviState() != START_STATE) break;
+        }
         /* low voltage */
         if(low_voltage_flag_)
           {
-            setNaviState(ARM_OFF_STATE);
+            setNaviState(bridge ? STOP_STATE : ARM_OFF_STATE);
             break;
           }
         if(high_voltage_flag_)
           {
-            setNaviState(ARM_OFF_STATE);
+            setNaviState(bridge ? STOP_STATE : ARM_OFF_STATE);
             ROS_ERROR("high voltage!");
             break;
           }
@@ -791,7 +829,7 @@ void BaseNavigator::update()
       }
     case HOVER_STATE:
       {
-        if(force_att_control_flag_) break;
+        if(force_att_control_flag_ || getBridgeMode()) break;
 
         if(gps_waypoint_)
           {
@@ -862,11 +900,13 @@ void BaseNavigator::update()
       }
     case STOP_STATE:
       {
+        std::unique_lock<std::mutex> lock(bridge_flight_config_mutex_, std::defer_lock);
+        if (getBridgeMode()) {
+          lock.lock();
+          if (getNaviState() != STOP_STATE) break;
+        }
         reset();
-
-        spinal::FlightConfigCmd flight_config_cmd;
-        flight_config_cmd.cmd = spinal::FlightConfigCmd::ARM_OFF_CMD;
-        flight_config_pub_.publish(flight_config_cmd);
+        publishArmOff();
 
         if(force_landing_flag_)
           {

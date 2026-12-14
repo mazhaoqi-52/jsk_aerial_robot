@@ -1,16 +1,47 @@
 # BEETLE 移动载荷仿真
 
-## 运行
+## 两端落座过桥
 
-先用 `roslaunch beetle bridge_sim.launch` 启动两端落座的柔性桥。在已加载同一 ROS workspace 的另一个终端运行下面的命令。
+### Gazebo
+
+`bridge_sim.launch` 在同一世界中启动三台标准 Beetle，生成两岸支座，在相邻模块之间连接有刚度和阻尼的 pitch 关节。模块落座后，场景通过原有 assembly flag 接口告知飞控合体关系。旋翼由每台模块原有的 Spinal 和 Gazebo 控制器驱动。
 
 ```bash
-roslaunch beetle bridge_cart.launch module_ids:=1,2,3 mass:=0.40 speed:=0.10
+roslaunch beetle bridge_sim.launch module_ids:=1,2,3
+rosrun beetle set_unified_mode.py true --ids 1,2,3 --allocation qp
 ```
 
-`mass` 是小车及四轮的总质量，单位 kg。`speed` 是目标滚动速度，单位 m/s。`speed:=0` 可做单点配重实验。`module_ids` 填实际合体成员，顺序任意。从 `bridge_sim.launch` 或 `n_module_test.launch` 启动时可以省略它。小车从沿模块 `+X` 排序得到的第一个模块出发，驶过接缝后在末端模块上刹车。用 `wheelbase`、`start_x` 和 `deck_z` 调整轴距、首模块内的起点和桥面离模型原点的高度，单位 m。停止 launch 会删除这一轮由它生成的小车。
+1. 两端落座后按 Arming，等待各模块的普通 Spinal `ARM_ON` 确认（ACK 0）。Arming 记录当前的位置和 yaw。
+2. 按 Takeoff 进入支撑 `HOVER`，等待 `/beetle_bridge/diagnostics` 中的 `bridge_allocation` 报告 `active`。空桥阶段使用零小车载荷。
+3. 启动小车载荷输入，然后启动小车。两个 launch 中的质量与轴距使用相同数值。
 
-默认直接生成小车。对已在悬停的合体桥，可加 `estimate_load:=true` 启用 formation-wide observer 载荷诊断。启用诊断或补偿时，小车会等待空桥标定，因此应先完成统一控制切换并等待悬停稳定。如果改了顶板或电池配置，分别校准用于生成小车的 `deck_z` 和用于估计的 `deck_height_above_cog`。
+```bash
+roslaunch beetle beetle_bridge.launch mass:=2.00 wheelbase:=0.24
+roslaunch beetle bridge_cart.launch module_ids:=1,2,3 mass:=2.00 wheelbase:=0.24 speed:=0.10
+```
+
+`mass` 为小车及四轮总质量，`speed` 为目标行驶速度，`speed:=0` 可做静态加载实验。小车沿模块正 X 方向行驶，在末端刹车。`bridge_cart.launch` 的 observer 选项用于后文的悬空实验。
+
+### 真机
+
+各模块启动时给 `bringup.launch` 传入 `real_machine:=true simulation:=false bridge_mode:=true`，使用实际的 `robot_id` 与配置。桥模式使用现有 Spinal 固件的 `ARM_ON`、`ARM_OFF` 和四轴推力接口。手动完成合体、通过原有 assembly flag 流程登记成员，再使用同一 `set_unified_mode.py`，让两端外侧脚落座后进行 Arming 和 Takeoff。使用 `beetle_bridge.launch cart_pose_topic:=... mass:=... wheelbase:=...` 接入 MoCap 的 `geometry_msgs/PoseStamped`，消息位置为轴间中点，姿态的正 X 指向车头，坐标系为 `world`。前轴静载比例可通过 `front_axle_fraction` 传入。
+
+### 控制和记录
+
+Leader 以 20 Hz 为目标频率同步各模块的实测位姿，用已知的车轴载荷和落座脚位置计算截面弯矩、剪力与两岸反力。QP 在接口载荷约束下减小各模块的最大局部 pitch，使用接缝的名义 pitch 刚度预测坡度变化，并要求每岸预测法向反力至少为 20 N。现有 unified reference 向 followers 分发逐旋翼分量，现有 `four_axes/command` 与 Spinal 执行独立推力和倾转。ROS 在 QP 和指令发布处限制单桨矢量幅值至 17 N，电压估计较低时可进一步降额。桥模式经已有 ROS 接口将板端飞行姿态增益和陀螺补偿置零，Spinal 的姿态检查和通信看门狗继续运行。
+
+`/beetle_bridge/diagnostics` 包括预测支座反力、接口载荷、模块 pitch 和旋翼推力指令。Gazebo 两岸接触传感器位于 `/beetle_bridge/supports/left/contacts` 与 `/beetle_bridge/supports/right/contacts`，可用于验证预测反力。接缝刚度和两岸接触模型需要按实物标定。过桥完成后使用原有停桨操作，确认每台收到 `ARM_OFF` 的 ACK 1。ROS 侧数据超时或收到 Spinal 的 `FORCE_LANDING` 确认时，桥模式发送普通 `ARM_OFF`。ROS 到飞控板的连接完全中断时，板端继续执行原固件的强制降落逻辑，可能保留低推力。真机台架需要独立于该连接的停桨手段。
+
+### 落座 Gazebo 对照
+
+三台模块、2.00 kg 小车、0.10 m/s，接口 pitch 刚度为 400 N·m/rad，阻尼为 8 N·m·s/rad。以下峰值取小车移动区间，接口力矩由 Gazebo 接缝转角和转速换算。
+
+| 指标 | 关桨 | 桥面辅助 |
+| --- | ---: | ---: |
+| 最大绝对接口弯矩 | 22.14 N·m | 3.43 N·m |
+| 最大绝对模块 pitch | 3.08° | 0.43° |
+
+ROS 端助力测试中，小车行驶 1.17 m 后停在末端。峰值单桨指令为 16.98 N，三个模块的 Spinal 姿态修正和陀螺补偿在带载期间均为零。左右岸实测反力的 100 ms 平均值最低分别为 17.54 N 和 18.51 N，正反力样本之间的最长间隔分别为 21 ms 和 20 ms。停机指令使三个模块均返回普通 `ARM_OFF` 确认。
 
 ## Unified 悬停载荷补偿
 

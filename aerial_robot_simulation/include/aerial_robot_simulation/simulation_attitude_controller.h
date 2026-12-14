@@ -87,6 +87,8 @@ private:
 
   bool debug_mode_;
   float debug_force_;
+  bool bridge_mode_ = false;
+  double bridge_idle_thrust_ = 0.0;
 
   void debugCallback(const std_msgs::Float64& debug_force)
   {

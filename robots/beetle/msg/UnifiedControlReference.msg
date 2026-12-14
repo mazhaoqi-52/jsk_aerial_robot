@@ -26,3 +26,7 @@ geometry_msgs/Vector3 leader_target_rpy
 geometry_msgs/Vector3 leader_final_target_baselink_rpy
 geometry_msgs/Vector3 leader_target_omega
 geometry_msgs/Vector3 leader_target_ang_acc
+
+# Supported bridge force allocation in the existing per-rotor Fx,Fz convention.
+uint8[] bridge_module_ids
+float64[] bridge_vectoring_force

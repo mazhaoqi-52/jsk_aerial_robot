@@ -1,4 +1,5 @@
 #include <beetle/control/beetle_unified_controller.h>
+#include <diagnostic_msgs/DiagnosticArray.h>
 #include <OsqpEigen/OsqpEigen.h>
 #include <tf_conversions/tf_kdl.h>
 #include <tf_conversions/tf_eigen.h>
@@ -188,6 +189,9 @@ void BeetleUnifiedController::initialize(
   gimbal_tracking_pub_ = nh_.advertise<sensor_msgs::JointState>("unified_control/gimbal_tracking", 1);
   battery_voltage_sub_ = nh_.subscribe("battery_voltage_status", 1,
                                        &BeetleUnifiedController::batteryVoltageCallback, this);
+  if (navigator_->getBridgeMode()) {
+    bridge_diagnostics_pub_ = nh_.advertise<diagnostic_msgs::DiagnosticArray>("/beetle_bridge/diagnostics", 1);
+  }
 
   ROS_INFO("[UnifiedCtrl] Initialized: motor_per_module=%d, gimbal_dof=%d, rotor_coef=%d, gimbal_calc_in_fc=%d",
            motor_num_per_module_, gimbal_dof_, rotor_coef_, gimbal_calc_in_fc_);
@@ -202,6 +206,8 @@ void BeetleUnifiedController::rosParamInit()
   control_nh.param<bool>("use_constrained_alloc", use_constrained_alloc_, false);
   control_nh.param<double>("alloc_lambda", alloc_lambda_, 1e-4);
   control_nh.param<double>("alloc_t_max", alloc_t_max_, 20.0);
+  control_nh.param<double>("bridge_pitch_stiffness", bridge_pitch_stiffness_, 400.0);
+  control_nh.param<double>("bridge_right_friction", bridge_right_friction_, 0.20);
   control_nh.param<double>("alloc_rate_weight", alloc_rate_weight_, 0.0);
   control_nh.param<double>("alloc_rate_limit", alloc_rate_limit_, 0.0);
   double direction_rate_limit_deg = 0.0;

@@ -21,6 +21,9 @@
   <arg name="robot_ns" value="beetle$(arg robot_id)" />
   <arg name="leader_fang" default="false" />
   <arg name="battery" default="false" doc="Add the two batteries to the robot description" />
+  <arg name="bridge_mode" default="false" doc="Enable supported bridge control before arming" />
+  <arg name="bridge_pitch_stiffness" default="400.0" doc="Nominal pitch stiffness of a bridge interface, in N m/rad" />
+  <arg name="bridge_right_friction" default="0.20" />
   <arg name="beetle_model"
        default="$(eval 'beetle_fang' if arg('leader_fang') else 'beetle')"
        doc="beetle, beetle_fang, or beetle_hyper_fang_upward" />
@@ -50,6 +53,9 @@
    ###########  Control  ###########
    <rosparam file="$(arg config_dir)/BeetleControl.yaml" command="load" if="$(eval not simulation)"/>
    <rosparam file="$(arg config_dir)/BeetleControl_sim.yaml" command="load" if="$(eval simulation)"/>
+   <param if="$(arg bridge_mode)" name="controller/alloc_t_max" value="17.0" />
+   <param if="$(arg bridge_mode)" name="controller/bridge_pitch_stiffness" value="$(arg bridge_pitch_stiffness)" />
+   <param if="$(arg bridge_mode)" name="controller/bridge_right_friction" value="$(arg bridge_right_friction)" />
    ###########  Sensor Fusion  ###########
    <rosparam file="$(arg config_dir)/StateEstimation.yaml" command="load" />
    <rosparam file="$(arg config_dir)/Simulation.yaml" command="load" if="$(eval arg('simulation') and not arg('real_machine'))"/>
@@ -57,6 +63,7 @@
    ###########  Navigation  ###########
    <param name="flight_navigation_plugin_name" value="aerial_robot_navigation/beetle_navigation" />
    <rosparam file="$(arg config_dir)/NavigationConfig.yaml" command="load" />
+   <param name="navigation/bridge_mode" value="$(arg bridge_mode)" />
 
   </group>
 
@@ -77,7 +84,7 @@
     <arg name="rviz_config" value="$(arg config_dir)/rviz_config" />
     <arg name="rviz_init_pose" value="$(arg config_dir)/RvizInit.yaml" />
     <arg name="need_joint_state" value="false" if ="$(eval arg('simulation') or arg('real_machine'))"/>
-    <arg name="model_options" value="battery:=$(arg battery)" />
+    <arg name="model_options" value="$(eval 'battery:=' + str(arg('battery')).lower() + (' bridge_deck_gap:=0.02' if arg('bridge_mode') and arg('beetle_model') == 'beetle' and arg('simulation') else ''))" />
 
   </include >
 

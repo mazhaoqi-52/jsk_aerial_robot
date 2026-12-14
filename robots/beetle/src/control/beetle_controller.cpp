@@ -1,4 +1,5 @@
 #include <beetle/control/beetle_controller.h>
+#include <spinal/PMatrixPseudoInverseWithInertia.h>
 
 #include <algorithm>
 #include <cmath>
@@ -210,6 +211,10 @@ namespace aerial_robot_control
     formation_observer_ = std::make_shared<FormationMomentumObserver>();
     formation_observer_->initialize(nh_);
     unified_reference_pub_ = nh_.advertise<beetle::UnifiedControlReference>("unified_control/reference", 1);
+    if (beetle_navigator_->getBridgeMode()) {
+      bridge_load_sub_ = nh_.subscribe("/beetle_bridge/load", 1, &BeetleController::bridgeLoadCallback, this);
+      bridge_gyro_setup_pub_ = nh_.advertise<spinal::PMatrixPseudoInverseWithInertia>("p_matrix_pseudo_inverse_inertia", 1);
+    }
     module_model_pub_ = nh_.advertise<beetle::ModuleModel>("unified_control/module_model", 1, true);
     // Publishers to this module's own spinal (same topic names as GimbalrotorController)
     follower_thrust_pub_ = nh_.advertise<spinal::FourAxisCommand>("four_axes/command", 1);
@@ -865,6 +870,52 @@ namespace aerial_robot_control
 
   bool BeetleController::update()
   {
+    if (beetle_navigator_->getBridgeMode()) {
+      const int state = navigator_->getNaviState();
+      if (state == aerial_robot_navigation::ARM_OFF_STATE || state == aerial_robot_navigation::STOP_STATE) {
+        bridge_first_spinal_setup_ = ros::Time();
+        bridge_last_spinal_setup_ = ros::Time();
+      } else {
+        std_msgs::UInt8 gimbal_dof;
+        gimbal_dof.data = gimbal_dof_;
+        gimbal_dof_pub_.publish(gimbal_dof);
+      }
+      const bool initialized = ControlBase::update();
+      const ros::Time now = ros::Time::now();
+      if (state == aerial_robot_navigation::ARM_ON_STATE || beetle_navigator_->getBridgeActive()) {
+        if (!bridge_gyro_setup_pub_.getNumSubscribers() || !rpy_gain_pub_.getNumSubscribers()) {
+          if (beetle_navigator_->getBridgeActive()) {
+            ROS_ERROR_THROTTLE(1.0, "[Beetle Bridge] Spinal setup is disconnected");
+            navigator_->requestForceLanding();
+          }
+          return false;
+        }
+        const bool setup_settled = !bridge_first_spinal_setup_.isZero() &&
+            (now - bridge_first_spinal_setup_).toSec() >= 0.15;
+        const double setup_interval = setup_settled ? 0.5 : 0.05;
+        if (bridge_last_spinal_setup_.isZero() || (now - bridge_last_spinal_setup_).toSec() >= setup_interval) {
+          setAttitudeGains();
+          spinal::PMatrixPseudoInverseWithInertia gyro;
+          gyro.pseudo_inverse.resize(motor_num_ * rotor_coef_);
+          bridge_gyro_setup_pub_.publish(gyro);
+          if (bridge_first_spinal_setup_.isZero()) bridge_first_spinal_setup_ = now;
+          bridge_last_spinal_setup_ = now;
+        }
+      }
+      if (!initialized || !beetle_navigator_->getBridgeActive()) return false;
+      if ((now - bridge_first_spinal_setup_).toSec() < 0.15) return false;
+      const int role = beetle_navigator_->getModuleState();
+      if (!unified_control_mode_ || (role != LEADER && role != FOLLOWER)) {
+        navigator_->requestForceLanding();
+        return false;
+      }
+      // The bridge enters through the same module service and actuator publishers.
+      // Grounded shape feedback supplies the force vector directly to Spinal.
+      beetle_navigator_->setUnifiedControlMode(true);
+      runBridgeControl(role == LEADER);
+      return true;
+    }
+
     // The service and flight-state transitions own this flag. Rosparam mirrors it for external tools.
     bool unified_cmd_received_snapshot = false;
     ros::Time unified_cmd_stamp_snapshot;
@@ -1093,11 +1144,30 @@ namespace aerial_robot_control
       std::lock_guard<std::mutex> lock(unified_reference_mutex_);
       unified_cmd_received_ = false;
       unified_cmd_stamp_ = ros::Time(0);
+      bridge_reference_ids_.clear();
+      bridge_reference_force_.clear();
+      if (!beetle_navigator_->getBridgeActive()) bridge_load_ = beetle::BridgeLoad();
     }
+    bridge_started_ = ros::Time(0);
+    bridge_last_plan_ = ros::Time(0);
+    if (beetle_navigator_->getBridgeMode()) unified_controller_->resetBridgeAllocation();
     unified_reference_sub_.shutdown();
     unified_reference_leader_id_ = -1;
     unified_reference_warmup_count_ = 0;
     unified_controller_->clearFormationModelOverride();
+  }
+
+  void BeetleController::setAttitudeGains()
+  {
+    if (!navigator_->getBridgeMode()) {
+      GimbalrotorController::setAttitudeGains();
+      return;
+    }
+    // A single zero torque-gain record uses the stock remapping path.
+    // Keep Spinal's attitude checks and communication watchdog enabled.
+    spinal::RollPitchYawTerms gains;
+    gains.motors.resize(1);
+    rpy_gain_pub_.publish(gains);
   }
 
   void BeetleController::ensureUnifiedReferenceSubscription()
@@ -1136,6 +1206,20 @@ namespace aerial_robot_control
       return false;
     }
     markUnifiedDebugStage("publish_command_built");
+    if (beetle_navigator_->getBridgeMode()) {
+      constexpr double kMaxRotorCommand = 17.0;
+      auto& force = local_cmd.base_thrust;
+      if (force.empty() || force.size() % 2 != 0) return false;
+      for (std::size_t i = 0; i < force.size(); i += 2) {
+        const double norm = std::hypot(force[i], force[i + 1]);
+        if (!std::isfinite(norm)) return false;
+        if (norm > kMaxRotorCommand) {
+          const double scale = kMaxRotorCommand / norm;
+          force[i] *= scale;
+          force[i + 1] *= scale;
+        }
+      }
+    }
 
     unified_thrust_cmd_ = local_cmd;
     markUnifiedDebugStage("publish_command_ros_publish_enter");
@@ -1262,6 +1346,12 @@ namespace aerial_robot_control
       }
     }
     msg.yaw_pid_raw = yaw_pid_raw;
+    if (beetle_navigator_->getBridgeActive()) {
+      const auto ids = beetle_navigator_->getAssemblyIds();
+      const Eigen::VectorXd force = unified_controller_->getTargetVectoringForce();
+      msg.bridge_module_ids.assign(ids.begin(), ids.end());
+      msg.bridge_vectoring_force.assign(force.data(), force.data() + force.size());
+    }
 
     // Broadcast the leader setpoints for follower rigid-body reference tracking.
     // Keep PID target attitude and physical baselink attitude separate: unified
@@ -1410,6 +1500,17 @@ namespace aerial_robot_control
 
   void BeetleController::unifiedReferenceCallback(const beetle::UnifiedControlReference& msg)
   {
+    if (beetle_navigator_->getBridgeMode()) {
+      const ros::Time now = ros::Time::now();
+      const double age = (now - msg.header.stamp).toSec();
+      if (msg.bridge_vectoring_force.empty() || msg.header.stamp.isZero() || age < -0.02 || age > 0.20) return;
+      std::lock_guard<std::mutex> lock(unified_reference_mutex_);
+      bridge_reference_ids_ = msg.bridge_module_ids;
+      bridge_reference_force_ = msg.bridge_vectoring_force;
+      unified_cmd_stamp_ = msg.header.stamp;
+      return;
+    }
+
     Eigen::VectorXd wrench_acc = Eigen::VectorXd::Zero(6);
     wrench_acc(0) = msg.wrench_acc.force.x;
     wrench_acc(1) = msg.wrench_acc.force.y;
@@ -2133,6 +2234,8 @@ namespace aerial_robot_control
 
   void BeetleController::externalWrenchEstimate()
   {
+    if (navigator_ && navigator_->getBridgeMode()) return;
+
     // The single-module observer remains available for external-wrench topics
     // and diagnostics. In unified mode its known input is the existing PC-side
     // module allocation-model wrench.
@@ -2526,9 +2629,21 @@ namespace aerial_robot_control
     ros::NodeHandle control_nh(nh_, "controller");
     std::string allocation_method = "configured";
     if (req.data) {
-      if ((control_nh.hasParam("unified_allocation_method") &&
-           !control_nh.getParam("unified_allocation_method", allocation_method)) ||
-          !unified_controller_->setAllocationMethod(allocation_method)) {
+      if (control_nh.hasParam("unified_allocation_method") &&
+          !control_nh.getParam("unified_allocation_method", allocation_method)) {
+        res.success = false;
+        res.message = "invalid unified_allocation_method (configured|qp|pinv); mode unchanged";
+        return true;
+      }
+      if (beetle_navigator_->getBridgeMode()) {
+        if (allocation_method == "pinv") {
+          res.success = false;
+          res.message = "bridge mode requires the unified QP";
+          return true;
+        }
+        if (allocation_method == "configured") allocation_method = "qp";
+      }
+      if (!unified_controller_->setAllocationMethod(allocation_method)) {
         res.success = false;
         res.message = "invalid unified_allocation_method (configured|qp|pinv); mode unchanged";
         return true;
@@ -2541,7 +2656,7 @@ namespace aerial_robot_control
       publishModuleModel();
     }
     // Write to rosparam for consistency (backward compat with rosparam-based tools)
-    control_nh.setParam("unified_control_mode", req.data);
+    control_nh.setParam("unified_control_mode", static_cast<bool>(req.data));
     res.success = true;
     res.message = req.data ? "unified mode enabled; allocation=" + allocation_method
                            : "unified mode disabled";

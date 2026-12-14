@@ -7,6 +7,11 @@
 using namespace aerial_robot_model;
 using namespace aerial_robot_navigation;
 
+namespace
+{
+constexpr double kBridgeStateMaxAge = 0.5;
+}
+
 BeetleNavigator::BeetleNavigator():
   GimbalrotorNavigator(),
   roll_pitch_control_flag_(false),
@@ -53,8 +58,95 @@ void BeetleNavigator::initialize(ros::NodeHandle nh, ros::NodeHandle nhp,
     // mass-weighted calcCenterOfMoving — same `latched` publisher upstream.
     module_model_subs_.insert(make_pair(module_name, nh_.subscribe( module_name + string("/unified_control/module_model"), 1, &BeetleNavigator::moduleModelCallback, this)));
     assembly_flags_.insert(std::make_pair(i+1,false));
+    if (getBridgeMode() && i + 1 != my_id_) {
+      bridge_state_subs_.push_back(nh_.subscribe<std_msgs::UInt8>(
+          module_name + "/flight_state", 1,
+          boost::bind(&BeetleNavigator::bridgePeerStateCallback, this, _1, i + 1)));
+    }
   }
 
+}
+
+void BeetleNavigator::bridgePeerStateCallback(const std_msgs::UInt8ConstPtr& msg, int id)
+{
+  std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
+  bridge_peer_states_[id] = {msg->data, ros::Time::now()};
+}
+
+bool BeetleNavigator::bridgeReady(bool starting)
+{
+  const auto ids = getAssemblyIds();
+  const int role = getModuleState();
+  const int leader_id = getLeaderID();
+  if (!getCurrentAssembled() || (role != LEADER && role != FOLLOWER) || ids.size() < 2 ||
+      std::find(ids.begin(), ids.end(), leader_id) == ids.end() ||
+      std::find(ids.begin(), ids.end(), my_id_) == ids.end()) {
+    ROS_WARN_THROTTLE(1.0, "Supported bridge requires a registered Beetle formation");
+    return false;
+  }
+  if (!estimator_->getStateStatus(State::X_BASE, estimate_mode_) ||
+      !estimator_->getStateStatus(State::Y_BASE, estimate_mode_) ||
+      !estimator_->getStateStatus(State::Z_BASE, estimate_mode_)) {
+    ROS_WARN_THROTTLE(1.0, "Supported bridge requires a valid local position estimate");
+    return false;
+  }
+
+  for (int id : ids) {
+    const std::string module = my_name_ + std::to_string(id);
+    bool unified = false;
+    bool bridge_mode = false;
+    if (!nh_.getParamCached("/" + module + "/controller/unified_control_mode", unified) || !unified ||
+        !nh_.getParamCached("/" + module + "/navigation/bridge_mode", bridge_mode) || !bridge_mode) {
+      ROS_WARN_THROTTLE(1.0, "Supported bridge requires bridge mode and unified control on %s", module.c_str());
+      return false;
+    }
+    try {
+      const auto pose = tfBuffer_.lookupTransform("world", module + "/root", ros::Time(0));
+      const auto& p = pose.transform.translation;
+      const auto& q = pose.transform.rotation;
+      const double age = (ros::Time::now() - pose.header.stamp).toSec();
+      if (pose.header.stamp.isZero() || std::abs(age) > kBridgeStateMaxAge ||
+          !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+          !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {
+        ROS_WARN_THROTTLE(1.0, "Supported bridge requires a fresh pose on %s", module.c_str());
+        return false;
+      }
+    } catch (const tf2::TransformException& error) {
+      ROS_WARN_THROTTLE(1.0, "Supported bridge pose unavailable: %s", error.what());
+      return false;
+    }
+  }
+
+  if (!starting) return true;
+  std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
+  if (!bridgePeersReady(ids, true)) {
+    ROS_WARN_THROTTLE(1.0, "Supported bridge waiting for all modules to confirm arming");
+    return false;
+  }
+  bridge_active_ids_ = ids;
+  return true;
+}
+
+bool BeetleNavigator::getBridgePeersActive()
+{
+  if (!getBridgeActive()) return false;
+  const auto ids = getAssemblyIds();
+  std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
+  return ids == bridge_active_ids_ && bridgePeersReady(ids, false);
+}
+
+bool BeetleNavigator::bridgePeersReady(const std::vector<int>& ids, bool allow_armed)
+{
+  const ros::Time state_check_time = ros::Time::now();
+  for (int id : ids) {
+    if (id == my_id_) continue;
+    const auto peer = bridge_peer_states_.find(id);
+    if (peer == bridge_peer_states_.end() ||
+        std::abs((state_check_time - peer->second.second).toSec()) > kBridgeStateMaxAge ||
+        (peer->second.first != HOVER_STATE && !(allow_armed && peer->second.first == ARM_ON_STATE)))
+      return false;
+  }
+  return true;
 }
 
 void BeetleNavigator::moduleModelCallback(const beetle::ModuleModel& msg)
@@ -79,7 +171,7 @@ void BeetleNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
 {
   auto copied_joy_msg = boost::make_shared<sensor_msgs::Joy>(*joy_msg);  
 
-  if(joy_duplicated_flag_)
+  if(joy_duplicated_flag_ || getBridgeMode())
     {
       BaseNavigator::joyStickControl(copied_joy_msg);
       return;
@@ -177,6 +269,7 @@ void BeetleNavigator::joyStickControl(const sensor_msgs::JoyConstPtr & joy_msg)
 
 void BeetleNavigator::naviCallback(const aerial_robot_msgs::FlightNavConstPtr & msg)
 {
+  if (getBridgeMode()) return;
   if(getNaviState() == TAKEOFF_STATE || BaseNavigator::getNaviState() == LAND_STATE || getModuleState() != SEPARATED) return;
 
   gps_waypoint_ = false;
@@ -447,6 +540,7 @@ void BeetleNavigator::naviCallback(const aerial_robot_msgs::FlightNavConstPtr & 
 
 void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavConstPtr & msg)
 {
+  if (getBridgeMode()) return;
   if(getNaviState() == TAKEOFF_STATE || BaseNavigator::getNaviState() == LAND_STATE || getModuleState() == SEPARATED) return;
 
   gps_waypoint_ = false;
@@ -841,7 +935,7 @@ void BeetleNavigator::assemblyNavCallback(const aerial_robot_msgs::FlightNavCons
 
 void BeetleNavigator::setAssemblyFinalTargetBaselinkRotCallback(const spinal::DesireCoordConstPtr & msg)
 {
-  if(getModuleState() != SEPARATED) GimbalrotorNavigator::setFinalTargetBaselinkRotCallback(msg);
+  if(!getBridgeMode() && getModuleState() != SEPARATED) GimbalrotorNavigator::setFinalTargetBaselinkRotCallback(msg);
 }
 
 
@@ -861,7 +955,7 @@ void BeetleNavigator::update()
   
   GimbalrotorNavigator::update();
   setControlFlag((getNaviState() == HOVER_STATE || getNaviState() == TAKEOFF_STATE || getNaviState() == LAND_STATE) ? true : false);
-  convertTargetPosFromCoG2CoM();
+  if (!getBridgeMode()) convertTargetPosFromCoG2CoM();
   land_height_ = getInitHeight();
 }
 
@@ -975,11 +1069,8 @@ void BeetleNavigator::calcCenterOfMoving()
   // Expose leader_id to rosparam so Python scripts can route wrench to the correct module
   nh_.setParam("assembly_leader_id", leader_id);
   int module_state = module_state_snapshot;
-  if(my_id_ == leader_id && control_flag_snapshot){
-    module_state = LEADER;
-  }else if(control_flag_snapshot){
-    module_state = FOLLOWER;
-  }
+  if (control_flag_snapshot || getBridgeMode())
+    module_state = my_id_ == leader_id ? LEADER : FOLLOWER;
 
   center_of_moving = (total_mass > 0.0) ? center_of_moving / static_cast<float>(total_mass)
                                         : center_of_moving / assembled_module;
@@ -1000,10 +1091,12 @@ void BeetleNavigator::calcCenterOfMoving()
   //update com-cog distance only during hovering
   bool reconfig_flag = false;
   if(control_flag_snapshot){
-    Eigen::Vector3f cog_com_dist(center_of_moving.norm() * center_of_moving.x()/fabs(center_of_moving.x()),0,0);
-    tf.transform.translation.x = cog_com_dist.x();
-    tf.transform.translation.y = cog_com_dist.y();
-    tf.transform.translation.z = cog_com_dist.z();
+    if (!getBridgeMode()) {
+      Eigen::Vector3f cog_com_dist(center_of_moving.norm() * center_of_moving.x()/fabs(center_of_moving.x()),0,0);
+      tf.transform.translation.x = cog_com_dist.x();
+      tf.transform.translation.y = cog_com_dist.y();
+      tf.transform.translation.z = cog_com_dist.z();
+    }
     setCog2CoM(tf2::transformToKDL(tf));
     reconfig_flag =  (pre_assembled_modules_snapshot != assembled_module) ? true : false;
     if(reconfig_flag){
@@ -1033,7 +1126,7 @@ void BeetleNavigator::calcCenterOfMoving()
     module_state_ = module_state;
     reconfig_flag_ = reconfig_flag;
     if(reconfig_flag) pre_assembled_modules_ = assembled_module;
-    if(control_flag_snapshot) current_assembled_ = true;
+    if(control_flag_snapshot || getBridgeMode()) current_assembled_ = true;
   }
 }
 
@@ -1141,6 +1234,7 @@ void BeetleNavigator::convertTargetPosFromCoG2CoM()
 void BeetleNavigator::rosParamInit()
 {
   ros::NodeHandle nh(nh_, "navigation");
+  getParam<bool>(nh, "bridge_mode", bridge_mode_, false);
   getParam<double>(nh, "max_target_roll_pitch_rate", max_target_roll_pitch_rate_, 0.0);
   getParam<int>(nh, "max_modules_num", max_modules_num_, 8);
   GimbalrotorNavigator::rosParamInit();

@@ -216,6 +216,16 @@ namespace aerial_robot_control
     std::mutex unified_reference_mutex_;
 
     void unifiedReferenceCallback(const beetle::UnifiedControlReference& msg);
+    void bridgeLoadCallback(const beetle::BridgeLoad& msg);
+    void runBridgeControl(bool is_leader);
+    void setAttitudeGains() override;
+    ros::Subscriber bridge_load_sub_;
+    ros::Publisher bridge_gyro_setup_pub_;
+    beetle::BridgeLoad bridge_load_;
+    std::vector<uint8_t> bridge_reference_ids_;
+    std::vector<double> bridge_reference_force_;
+    ros::Time bridge_started_, bridge_last_plan_;
+    ros::Time bridge_first_spinal_setup_, bridge_last_spinal_setup_;
     void unifiedPeerHeartbeatCallback(const diagnostic_msgs::KeyValue::ConstPtr& msg, int module_id);
     void ensureUnifiedReferenceSubscription();
     bool publishLocalUnifiedCommand();

@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,7 @@ namespace OsqpEigen { class Solver; }
 #include <tf/LinearMath/Vector3.h>
 
 #include <beetle/model/beetle_robot_model.h>
+#include <beetle/BridgeLoad.h>
 #include <beetle/beetle_navigation.h>
 #include <aerial_robot_estimation/state_estimation.h>
 #include <aerial_robot_model/utils/math_utils.h>
@@ -50,6 +52,10 @@ public:
   // Applied by the existing set_unified_mode service, never by parameter polling.
   // "configured" preserves the bringup settings; "pinv" bypasses regularization.
   bool setAllocationMethod(const std::string& method);
+  bool computeBridgeAllocation(const beetle::BridgeLoad& load);
+  bool acceptBridgeAllocation(const std::vector<uint8_t>& ids, const std::vector<double>& force);
+  void publishBridgeThrustLimit();
+  void resetBridgeAllocation();
 
   struct AllocationDiagnostics {
     ros::Time stamp;
@@ -242,6 +248,11 @@ public:
   bool getAllocatedModuleWrenchCog(int module_id, Eigen::VectorXd& allocated) const;
 
 private:
+  double bridge_pitch_stiffness_ = 400.0;
+  double bridge_right_friction_ = 0.20;
+  ros::Publisher bridge_diagnostics_pub_;
+  std::vector<int> bridge_plan_ids_;
+  std::array<Eigen::Vector3d, 4> bridge_initial_feet_;
   ros::NodeHandle nh_;
   boost::shared_ptr<BeetleRobotModel> robot_model_;
   boost::shared_ptr<aerial_robot_navigation::BeetleNavigator> navigator_;

@@ -17,6 +17,7 @@
 #include <nav_msgs/Path.h>
 #include <visualization_msgs/MarkerArray.h>
 #include <aerial_robot_control/trajectory/trajectory_reference/polynomial_trajectory.hpp>
+#include <atomic>
 #include <mutex>
 
 namespace aerial_robot_navigation
@@ -62,8 +63,10 @@ namespace aerial_robot_navigation
 
     ros::Publisher& getFlightConfigPublisher() { return flight_config_pub_; }
 
-    inline uint8_t getNaviState(){  return navi_state_;}
-    inline void setNaviState(const uint8_t  state){ navi_state_ = state;}
+    inline uint8_t getNaviState() const { return navi_state_; }
+    inline void setNaviState(const uint8_t state) { navi_state_ = state; }
+    virtual bool getBridgeMode() const { return false; }
+    bool getBridgeActive() const { return getBridgeMode() && getNaviState() == HOVER_STATE; }
 
     inline uint8_t getXyControlMode(){  return (uint8_t)xy_control_mode_;}
     inline void setXyControlMode(uint8_t mode){  xy_control_mode_ = mode;}
@@ -76,6 +79,15 @@ namespace aerial_robot_navigation
     inline double getForceLandingStartTime() {return force_landing_start_time_.toSec();}
     inline void requestForceLanding()
     {
+      if (getBridgeMode()) {
+        std::lock_guard<std::mutex> lock(bridge_flight_config_mutex_);
+        if (getNaviState() != ARM_OFF_STATE) {
+          setNaviState(STOP_STATE);
+          bridge_takeoff_requested_ = false;
+          publishArmOff();
+        }
+        return;
+      }
       spinal::FlightConfigCmd flight_config_cmd;
       flight_config_cmd.cmd = spinal::FlightConfigCmd::FORCE_LANDING_CMD;
       flight_config_pub_.publish(flight_config_cmd);
@@ -300,7 +312,10 @@ namespace aerial_robot_navigation
 
     bool joy_duplicated_flag_;
 
-    uint8_t navi_state_;
+    std::atomic<uint8_t> navi_state_;
+    std::atomic<bool> bridge_takeoff_requested_{false};
+    std::atomic<double> bridge_arm_start_{0.0};
+    std::mutex bridge_flight_config_mutex_;
 
     int  xy_control_mode_;
     int  prev_xy_control_mode_;
@@ -414,18 +429,32 @@ namespace aerial_robot_navigation
     void batteryCheckCallback(const std_msgs::Float32ConstPtr &msg);
 
     virtual void halt() {}
+    virtual bool bridgeReady(bool) { return false; }
+
+    void publishArmOff()
+    {
+      spinal::FlightConfigCmd command;
+      command.cmd = spinal::FlightConfigCmd::ARM_OFF_CMD;
+      flight_config_pub_.publish(command);
+    }
+
     virtual void reset()
     {
       estimator_->setSensorFusionFlag(false);
       estimator_->setFlyingFlag(false);
 
       trajectory_mode_ = false;
+      bridge_takeoff_requested_ = false;
       init_height_ = 0;
       land_height_ = 0;
     }
 
     void startTakeoff()
     {
+      if (getBridgeMode()) {
+        if (getNaviState() == ARM_ON_STATE) bridge_takeoff_requested_ = true;
+        return;
+      }
       if(getNaviState() == TAKEOFF_STATE) return;
 
       /* check xy position error in initial state */
@@ -454,6 +483,29 @@ namespace aerial_robot_navigation
 
     void motorArming()
     {
+      if (getBridgeMode()) {
+        if (getNaviState() != ARM_OFF_STATE || !bridgeReady(false)) return;
+
+        std::lock_guard<std::mutex> flight_config_lock(bridge_flight_config_mutex_);
+        std::lock_guard<std::recursive_mutex> target_lock(target_mutex_);
+        if (getNaviState() != ARM_OFF_STATE) return;
+        trajectory_mode_ = false;
+        gps_waypoint_ = false;
+        vel_based_waypoint_ = false;
+        bridge_takeoff_requested_ = false;
+        setTargetXyFromCurrentState();
+        setTargetZFromCurrentState();
+        setInitHeight(getTargetPos().z());
+        setTargetRoll(0.0);
+        setTargetPitch(0.0);
+        setTargetYawFromCurrentState();
+        setTargetZeroOmega();
+        setTargetZeroAngAcc();
+        bridge_arm_start_ = ros::Time::now().toSec();
+        setNaviState(START_STATE);
+        ROS_INFO("Start state for supported bridge");
+        return;
+      }
       /* z(altitude) */
       /* check whether there is the fusion for the altitude */
       if(!estimator_->getStateStatus(State::Z_BASE, estimate_mode_))
@@ -509,6 +561,27 @@ namespace aerial_robot_navigation
 
     void flightStatusAckCallback(const std_msgs::UInt8ConstPtr& ack_msg)
     {
+      if (getBridgeMode()) {
+        if (ack_msg->data == spinal::FlightConfigCmd::FORCE_LANDING_CMD) {
+          ROS_WARN("Spinal reported force landing during supported bridge operation");
+          requestForceLanding();
+          return;
+        }
+
+        std::lock_guard<std::mutex> lock(bridge_flight_config_mutex_);
+        if (ack_msg->data == spinal::FlightConfigCmd::ARM_ON_CMD) {
+          uint8_t expected = START_STATE;
+          if (navi_state_.compare_exchange_strong(expected, ARM_ON_STATE))
+            ROS_INFO("Supported bridge arming confirmed");
+          else if (expected == ARM_OFF_STATE)
+            publishArmOff();
+        } else if (ack_msg->data == spinal::FlightConfigCmd::ARM_OFF_CMD) {
+          if (navi_state_.exchange(ARM_OFF_STATE) != ARM_OFF_STATE)
+            ROS_INFO("Supported bridge disarming confirmed");
+        }
+        return;
+      }
+
       if(ack_msg->data == spinal::FlightConfigCmd::ARM_OFF_CMD)
         {//  arming off
           ROS_INFO("STOP RES From AERIAL ROBOT");
@@ -541,6 +614,10 @@ namespace aerial_robot_navigation
 
     void landCallback(const std_msgs::EmptyConstPtr & msg)
     {
+      if (getBridgeMode()) {
+        requestForceLanding();
+        return;
+      }
       if(force_att_control_flag_) return;
 
       if(!teleop_flag_) return;
@@ -551,6 +628,10 @@ namespace aerial_robot_navigation
 
     void haltCallback(const std_msgs::EmptyConstPtr & msg)
     {
+      if (getBridgeMode()) {
+        requestForceLanding();
+        return;
+      }
       if(!teleop_flag_) return;
 
       force_landing_flag_ = true;
@@ -566,6 +647,7 @@ namespace aerial_robot_navigation
 
     void xyControlModeCallback(const std_msgs::Int8ConstPtr & msg)
     {
+      if (getBridgeMode()) return;
       if(getNaviState() > START_STATE)
         {
           if(msg->data == 0)

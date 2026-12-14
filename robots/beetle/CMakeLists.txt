@@ -10,6 +10,7 @@ find_package(catkin REQUIRED COMPONENTS
   aerial_robot_msgs
   gimbalrotor
   diagnostic_msgs
+  roscpp
   std_msgs
   std_srvs
   geometry_msgs
@@ -18,8 +19,10 @@ find_package(catkin REQUIRED COMPONENTS
 
 find_package(Eigen3 REQUIRED)
 find_package(OsqpEigen REQUIRED)
+find_package(gazebo REQUIRED)
 
 add_message_files(FILES
+  BridgeLoad.msg
   ModuleModel.msg
   TaggedWrench.msg
   TaggedWrenches.msg
@@ -49,7 +52,8 @@ add_library(beetle_sensor_pluginlib  src/sensor/imu.cpp)
 target_link_libraries(beetle_sensor_pluginlib ${catkin_LIBRARIES})
 add_dependencies(beetle_sensor_pluginlib aerial_robot_msgs_generate_messages_cpp spinal_generate_messages_cpp beetle_generate_messages_cpp)
 
-add_library(beetle_controller src/control/beetle_controller.cpp src/control/beetle_unified_controller.cpp src/control/formation_momentum_observer.cpp)
+add_library(beetle_controller src/control/beetle_controller.cpp src/control/beetle_unified_controller.cpp
+  src/control/beetle_bridge_control.cpp src/control/bridge_thrust_allocation.cpp src/control/formation_momentum_observer.cpp)
 target_link_libraries(beetle_controller beetle_sensor_pluginlib ${catkin_LIBRARIES} ${OsqpEigen_LIBRARIES})
 add_dependencies(beetle_controller ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 
@@ -60,7 +64,13 @@ add_library(beetle_navigation src/beetle_navigation.cpp)
 target_link_libraries(beetle_navigation ${catkin_LIBRARIES})
 add_dependencies(beetle_navigation ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 
-install(TARGETS beetle_sensor_pluginlib beetle_robot_model beetle_controller beetle_navigation 
+add_library(beetle_bridge_connector SHARED src/simulation/bridge_connector.cpp)
+target_include_directories(beetle_bridge_connector PRIVATE ${GAZEBO_INCLUDE_DIRS})
+target_link_libraries(beetle_bridge_connector ${catkin_LIBRARIES} ${GAZEBO_LIBRARIES})
+add_dependencies(beetle_bridge_connector ${catkin_EXPORTED_TARGETS})
+
+install(TARGETS beetle_sensor_pluginlib beetle_robot_model beetle_controller beetle_navigation
+  beetle_bridge_connector
   DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
 )
 
@@ -104,6 +114,7 @@ catkin_install_python(PROGRAMS
 catkin_install_python(PROGRAMS
   script/demos/bridge_demo/bridge_cart.py
   script/demos/bridge_demo/bridge_load_estimator.py
+  script/demos/bridge_demo/bridge_load.py
   script/demos/bridge_demo/bridge_scene.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

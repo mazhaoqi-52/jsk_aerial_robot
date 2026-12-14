@@ -1,0 +1,13 @@
+<launch>
+  <arg name="mass" default="0.40" doc="Measured total mass of the loaded cart in kg" />
+  <arg name="wheelbase" default="0.24" doc="Distance between the two cart axles in m" />
+  <arg name="front_axle_fraction" default="0.5" />
+  <arg name="cart_pose_topic" default="/beetle_bridge/cart/pose" doc="Stamped world pose of the center between the cart axles, with positive X pointing forward" />
+
+  <node pkg="beetle" type="bridge_load.py" name="bridge_load" ns="beetle_bridge" output="screen">
+    <param name="mass" value="$(arg mass)" />
+    <param name="wheelbase" value="$(arg wheelbase)" />
+    <param name="front_axle_fraction" value="$(arg front_axle_fraction)" />
+    <param name="cart_pose_topic" value="$(arg cart_pose_topic)" />
+  </node>
+</launch>

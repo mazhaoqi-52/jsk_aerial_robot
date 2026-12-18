@@ -60,7 +60,7 @@ bool BeetleUnifiedController::acceptBridgeAllocation(const std::vector<uint8_t>&
   return true;
 }
 
-bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& load)
+bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& load, BridgeSample& sample)
 {
   std::lock_guard<std::mutex> lock(allocation_mutex_);
   const auto ids = navigator_->getAssemblyIds();
@@ -85,12 +85,8 @@ bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& 
   // Express the supported structure in a level frame with X along the bridge.
   const double yaw = navigator_->getTargetRPY().z();
   const Eigen::Matrix3d level_from_world = Eigen::AngleAxisd(-yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-  struct Module {
-    Eigen::Vector3d root, cog;
-    Eigen::Matrix3d body_to_level;
-    ModuleModelDescriptor model;
-  };
-  std::vector<Module> modules(ids.size());
+  auto& modules = sample.modules;
+  modules.resize(ids.size());
   const auto& tf_buffer = navigator_->getTfBuffer();
   try {
     ros::Time common_stamp = now;
@@ -100,6 +96,7 @@ bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& 
       common_stamp = std::min(common_stamp, tf.header.stamp);
     }
     if (!current(common_stamp, now, kPoseMaxAge)) return fail("stale module pose");
+    sample.stamp = common_stamp;
     for (std::size_t i = 0; i < ids.size(); ++i) {
       const auto ns = navigator_->getMyName() + std::to_string(ids[i]);
       const auto root = tf_buffer.lookupTransform("world", ns + "/root", common_stamp);
@@ -238,7 +235,7 @@ bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& 
   if (bridge_plan_ids_.empty()) bridge_initial_feet_ = feet;
   bridge_plan_ids_ = ids;
   formation_mass_ = std::accumulate(modules.begin(), modules.end(), 0.0,
-      [](double mass, const Module& module) { return mass + module.model.mass; });
+      [](double mass, const auto& module) { return mass + module.model.mass; });
   target_vectoring_f_.resize(target.size());
   for (std::size_t i = 0; i < rotors.size(); ++i) {
     target_vectoring_f_(2 * i) = -target(2 * i + 1);
@@ -248,6 +245,21 @@ bool BeetleUnifiedController::computeBridgeAllocation(const beetle::BridgeLoad& 
   candidate_yaw_term_ = 0.0;
   extractThrustAndGimbal(target_vectoring_f_, ids);
   publishGimbalTracking(ids);
+
+  // Only rotor inputs are known to the observer. Both banks and the cart
+  // remain external, even when the QP has a valid cart pose.
+  sample.mass = formation_mass_;
+  sample.world_from_level = level_from_world.transpose();
+  sample.cog.setZero();
+  for (const auto& module : modules) sample.cog += module.model.mass * module.cog;
+  sample.cog /= sample.mass;
+  sample.rotor_wrench.setZero();
+  for (std::size_t i = 0; i < rotors.size(); ++i) {
+    const auto& rotor = rotors[i];
+    const Eigen::Vector3d force = target(2 * i) * rotor.zero_direction + target(2 * i + 1) * rotor.tilt_direction;
+    sample.rotor_wrench.head<3>() += force;
+    sample.rotor_wrench.tail<3>() += (rotor.point - sample.cog).cross(force) + rotor.drag * force;
+  }
 
   diagnostic_msgs::DiagnosticArray msg;
   msg.header.stamp = now;
@@ -299,6 +311,33 @@ void BeetleController::bridgeLoadCallback(const beetle::BridgeLoad& msg)
   bridge_load_ = msg;
 }
 
+void BeetleController::observeBridge(const BeetleUnifiedController::BridgeSample& sample)
+{
+  const auto& prev = previous_bridge_sample_;
+  const double dt = (sample.stamp - prev.stamp).toSec();
+  if (prev.modules.size() != sample.modules.size() || dt <= 0.0 || dt > 0.10) {
+    formation_observer_->reset();
+    formation_observer_->setActive(true);
+    return;
+  }
+
+  // Difference synchronized poses in the fixed arming-yaw frame. Sum the
+  // spin and orbital momenta about the instantaneous bridge CoG.
+  Eigen::Vector3d linear = Eigen::Vector3d::Zero(), angular = Eigen::Vector3d::Zero();
+  for (std::size_t i = 0; i < sample.modules.size(); ++i) {
+    const auto& m = sample.modules[i];
+    const auto& last = prev.modules[i];
+    const Eigen::Vector3d p = m.model.mass * (m.cog - last.cog) / dt;
+    const Eigen::AngleAxisd change(last.body_to_level.transpose() * m.body_to_level);
+    const Eigen::Vector3d omega = change.axis() * (change.angle() / dt);
+    linear += p;
+    angular += m.body_to_level * (m.model.inertia * omega) + (m.cog - sample.cog).cross(p);
+  }
+  // The preceding allocation was held over this measurement interval.
+  formation_observer_->updateMomentum(sample.mass, sample.world_from_level,
+      sample.world_from_level * linear, angular, Eigen::Vector3d::Zero(), prev.rotor_wrench, dt);
+}
+
 void BeetleController::runBridgeControl(bool is_leader)
 {
   const ros::Time now = ros::Time::now();
@@ -306,6 +345,7 @@ void BeetleController::runBridgeControl(bool is_leader)
   if (bridge_started_.isZero()) bridge_started_ = now;
   const bool starting = (now - bridge_started_).toSec() < 0.3;
   bool ready = false;
+  BeetleUnifiedController::BridgeSample sample;
   unified_controller_->publishBridgeThrustLimit();
   if (!beetle_navigator_->getBridgePeersActive()) {
     if (!starting) navigator_->requestForceLanding();
@@ -324,7 +364,7 @@ void BeetleController::runBridgeControl(bool is_leader)
     }
     ready = !bridge_last_plan_.isZero();
     if (!ready || (now - bridge_last_plan_).toSec() >= kPlanPeriod - 1e-6) {
-      ready = unified_controller_->computeBridgeAllocation(load);
+      ready = unified_controller_->computeBridgeAllocation(load, sample);
       if (ready) bridge_last_plan_ = now;
     }
     if (ready) {
@@ -340,6 +380,10 @@ void BeetleController::runBridgeControl(bool is_leader)
   if (ready && publishLocalUnifiedCommand()) {
     ++unified_transition_count_;
     publishUnifiedHeartbeat("bridge_command", now.toSec());
+    if (is_leader && !sample.stamp.isZero() && sample.stamp != previous_bridge_sample_.stamp) {
+      observeBridge(sample);
+      previous_bridge_sample_ = std::move(sample);
+    }
   } else if (!starting) {
     ROS_ERROR_THROTTLE(1.0, "[Beetle Bridge] no fresh supported command, stopping id=%d", beetle_navigator_->getMyID());
     navigator_->requestForceLanding();

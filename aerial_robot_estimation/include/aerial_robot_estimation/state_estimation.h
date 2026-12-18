@@ -397,7 +397,7 @@ namespace aerial_robot_estimation
     inline const double getImuLatestTimeStamp()
     {
       boost::lock_guard<boost::mutex> lock(queue_mutex_);
-      return timestamp_qu_.back();
+      return timestamp_qu_.empty() ? 0.0 : timestamp_qu_.back();
     }
 
 

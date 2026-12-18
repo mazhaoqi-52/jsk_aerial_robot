@@ -61,6 +61,13 @@ public:
               const Eigen::VectorXd& allocated_wrench_cog,
               double dt);
 
+  // A flexible assembly has angular momentum from relative movement of the
+  // modules as well as rotation of each module about its own CoG.
+  void updateMomentum(double formation_mass, const Eigen::Matrix3d& cog_rot,
+                      const Eigen::Vector3d& p_lin, const Eigen::Vector3d& p_ang,
+                      const Eigen::Vector3d& frame_omega, const Eigen::VectorXd& allocated_wrench_cog,
+                      double dt);
+
   // ---- Accessors (debug / optional controller feedback) ----
 
   /** @brief Get estimated external force in world frame [N] (LPF-filtered).

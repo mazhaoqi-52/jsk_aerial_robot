@@ -52,7 +52,6 @@ public:
   // Applied by the existing set_unified_mode service, never by parameter polling.
   // "configured" preserves the bringup settings; "pinv" bypasses regularization.
   bool setAllocationMethod(const std::string& method);
-  bool computeBridgeAllocation(const beetle::BridgeLoad& load);
   bool acceptBridgeAllocation(const std::vector<uint8_t>& ids, const std::vector<double>& force);
   void publishBridgeThrustLimit();
   void resetBridgeAllocation();
@@ -210,6 +209,22 @@ public:
   };
 
   void setModuleModelDescriptor(int module_id, const ModuleModelDescriptor& model);
+
+  // Synchronized segment poses and rotor input for the diagnostic observer.
+  struct BridgeSample {
+    struct Module {
+      Eigen::Vector3d root, cog;
+      Eigen::Matrix3d body_to_level;
+      ModuleModelDescriptor model;
+    };
+    ros::Time stamp;
+    std::vector<Module> modules;
+    Eigen::Matrix3d world_from_level;
+    Eigen::Vector3d cog;
+    Eigen::Matrix<double, 6, 1> rotor_wrench;
+    double mass;
+  };
+  bool computeBridgeAllocation(const beetle::BridgeLoad& load, BridgeSample& sample);
 
   const Eigen::Vector3d& getFormationCogOffset() const { return formation_cog_offset_; }
   const Eigen::Matrix3d& getFormationInertia() const { return formation_inertia_; }

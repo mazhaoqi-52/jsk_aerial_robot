@@ -218,6 +218,8 @@ namespace aerial_robot_control
     void unifiedReferenceCallback(const beetle::UnifiedControlReference& msg);
     void bridgeLoadCallback(const beetle::BridgeLoad& msg);
     void runBridgeControl(bool is_leader);
+    void observeBridge(const BeetleUnifiedController::BridgeSample& sample);
+    BeetleUnifiedController::BridgeSample previous_bridge_sample_;
     void setAttitudeGains() override;
     ros::Subscriber bridge_load_sub_;
     ros::Publisher bridge_gyro_setup_pub_;

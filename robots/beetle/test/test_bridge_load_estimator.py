@@ -5,15 +5,30 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import rospy
-from geometry_msgs.msg import PointStamped, WrenchStamped
+from geometry_msgs.msg import PointStamped, Pose, WrenchStamped
 from sensor_msgs.msg import JointState
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'script/demos/bridge_demo'))
 from bridge_load_estimator import BridgeLoadEstimator
+from bridge_load import axle_pose
 from bridge_cart import BridgeCart, WHEELS, WHEEL_RADIUS, cart_sdf
 
 
 class BridgeLoadTest(unittest.TestCase):
+    def test_tracked_origin_to_axle_midpoint(self):
+        pose = Pose()
+        pose.orientation.w = 1.
+        pose.position.z = .13125
+        self.assertEqual(axle_pose(pose, [0., 0., 0.]), pose)
+        self.assertAlmostEqual(axle_pose(pose, [0., 0., .09125]).position.z, .04)
+        # +90 degrees about body Y rotates the vertical offset into world X.
+        pose.orientation.y = pose.orientation.w = 0.5 ** 0.5
+        center = axle_pose(pose, [.02, -.01, .09125])
+        self.assertAlmostEqual(center.position.x, -.09125)
+        self.assertAlmostEqual(center.position.y, .01)
+        self.assertAlmostEqual(center.position.z, .15125)
+        self.assertEqual(center.orientation, pose.orientation)
+
     def estimator(self, enabled, wheelbase=0.0):
         params = {'~compensate_load': enabled, '~bias_duration': 0.25, '~wheelbase': wheelbase}
         with patch('rospy.get_param', side_effect=params.get), patch('rospy.Subscriber'), \

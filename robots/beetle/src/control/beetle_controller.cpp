@@ -1150,7 +1150,12 @@ namespace aerial_robot_control
     }
     bridge_started_ = ros::Time(0);
     bridge_last_plan_ = ros::Time(0);
-    if (beetle_navigator_->getBridgeMode()) unified_controller_->resetBridgeAllocation();
+    if (beetle_navigator_->getBridgeMode()) {
+      unified_controller_->resetBridgeAllocation();
+      previous_bridge_sample_.modules.clear();
+      previous_bridge_sample_.stamp = ros::Time();
+      formation_observer_->setActive(false);
+    }
     unified_reference_sub_.shutdown();
     unified_reference_leader_id_ = -1;
     unified_reference_warmup_count_ = 0;
@@ -2234,29 +2239,56 @@ namespace aerial_robot_control
 
   void BeetleController::externalWrenchEstimate()
   {
-    if (navigator_ && navigator_->getBridgeMode()) return;
+    const bool bridge_mode = navigator_ && navigator_->getBridgeMode();
+    const auto reset_bridge_observer = [&]() {
+      prev_est_wrench_timestamp_ = 0.0;
+      init_sum_momentum_.setZero();
+      integrate_term_.setZero();
+      est_external_wrench_.setZero();
+    };
 
-    // The single-module observer remains available for external-wrench topics
-    // and diagnostics. In unified mode its known input is the existing PC-side
-    // module allocation-model wrench.
-    const Eigen::VectorXd target_wrench_acc_cog = getTargetWrenchAccCog();
+    if (bridge_mode && (!navigator_->getBridgeActive() || !unified_controller_)) {
+      reset_bridge_observer();
+      return;
+    }
 
-    if(navigator_->getNaviState() != aerial_robot_navigation::HOVER_STATE &&
-       navigator_->getNaviState() != aerial_robot_navigation::TAKEOFF_STATE &&
-       navigator_->getNaviState() != aerial_robot_navigation:: LAND_STATE)
-      {
+    const Eigen::VectorXd target_wrench_acc_cog =
+        bridge_mode ? Eigen::VectorXd() : getTargetWrenchAccCog();
+    if (!bridge_mode) {
+      if (navigator_->getNaviState() != aerial_robot_navigation::HOVER_STATE &&
+          navigator_->getNaviState() != aerial_robot_navigation::TAKEOFF_STATE &&
+          navigator_->getNaviState() != aerial_robot_navigation::LAND_STATE) {
         prev_est_wrench_timestamp_ = 0;
         integrate_term_ = Eigen::VectorXd::Zero(6);
         return;
-      }else if(target_wrench_acc_cog.size() == 0){
+      } else if (target_wrench_acc_cog.size() == 0) {
         ROS_WARN("Target wrench value for wrench estimation is not setted.");
         prev_est_wrench_timestamp_ = 0;
         integrate_term_ = Eigen::VectorXd::Zero(6);
         return;
       }
+    }
 
     Eigen::Vector3d vel_w, omega_cog; // workaround: use the filtered value
+    if (bridge_mode && estimator_->getImuHandlers().empty()) {
+      reset_bridge_observer();
+      return;
+    }
     auto imu_handler = boost::dynamic_pointer_cast<sensor_plugin::Imu>(estimator_->getImuHandler(0));
+    double bridge_sample_time = 0.0;
+    if (bridge_mode) {
+      if (!imu_handler || imu_handler->getStatus() != Status::ACTIVE) {
+        reset_bridge_observer();
+        return;
+      }
+      bridge_sample_time = estimator_->getImuLatestTimeStamp();
+      const double age = ros::Time::now().toSec() - bridge_sample_time;
+      if (!(bridge_sample_time > 0.0 && age >= -0.02 && age <= 0.20)) {
+        reset_bridge_observer();
+        return;
+      }
+      if (bridge_sample_time == prev_est_wrench_timestamp_) return;
+    }
     tf::vectorTFToEigen(imu_handler->getFilteredVelCog(), vel_w);
     tf::vectorTFToEigen(imu_handler->getFilteredOmegaCog(), omega_cog);
     Eigen::Matrix3d cog_rot;
@@ -2264,6 +2296,11 @@ namespace aerial_robot_control
 
     Eigen::Matrix3d inertia = robot_model_->getInertia<Eigen::Matrix3d>();
     double mass = robot_model_->getMass();
+    if (bridge_mode && (!std::isfinite(mass) || mass <= 0.0 || !inertia.allFinite() ||
+                        !cog_rot.allFinite() || !vel_w.allFinite() || !omega_cog.allFinite())) {
+      reset_bridge_observer();
+      return;
+    }
 
     Eigen::VectorXd sum_momentum = Eigen::VectorXd::Zero(6);
     sum_momentum.head(3) = mass * vel_w;
@@ -2272,10 +2309,14 @@ namespace aerial_robot_control
     Eigen::VectorXd target_wrench_cog = Eigen::VectorXd::Zero(6);
     bool use_allocated_module_wrench = false;
     const int my_id = beetle_navigator_->getMyID();
-    if (unified_control_mode_ && unified_controller_) {
+    if ((bridge_mode || unified_control_mode_) && unified_controller_) {
       use_allocated_module_wrench =
           unified_controller_->getAllocatedModuleWrenchCog(
               my_id, target_wrench_cog);
+    }
+    if (bridge_mode && (!use_allocated_module_wrench || !target_wrench_cog.allFinite())) {
+      reset_bridge_observer();
+      return;
     }
     if (!use_allocated_module_wrench) {
       target_wrench_cog.head(3) = mass * target_wrench_acc_cog.head(3);
@@ -2288,13 +2329,21 @@ namespace aerial_robot_control
     Eigen::VectorXd N = mass * robot_model_->getGravity();
     N.tail(3) = aerial_robot_model::skew(omega_cog) * (inertia * omega_cog);
 
-    if(prev_est_wrench_timestamp_ == 0)
-      {
-        prev_est_wrench_timestamp_ = ros::Time::now().toSec();
-        init_sum_momentum_ = sum_momentum; // not good
+    if (bridge_mode) {
+      const double sample_interval = bridge_sample_time - prev_est_wrench_timestamp_;
+      if (prev_est_wrench_timestamp_ == 0.0 || sample_interval < 0.0 || sample_interval > 0.10) {
+        reset_bridge_observer();
+        prev_est_wrench_timestamp_ = bridge_sample_time;
+        init_sum_momentum_ = sum_momentum;
+        return;
       }
+    } else if (prev_est_wrench_timestamp_ == 0.0) {
+      prev_est_wrench_timestamp_ = ros::Time::now().toSec();
+      init_sum_momentum_ = sum_momentum;
+    }
 
-    double dt = ros::Time::now().toSec() - prev_est_wrench_timestamp_;
+    const double dt = (bridge_mode ? bridge_sample_time : ros::Time::now().toSec()) -
+        prev_est_wrench_timestamp_;
 
     integrate_term_ += (J_t * target_wrench_cog - N + est_external_wrench_) * dt;
 
@@ -2302,9 +2351,14 @@ namespace aerial_robot_control
 
     Eigen::VectorXd est_external_wrench_cog = est_external_wrench_;
     est_external_wrench_cog.head(3) = cog_rot.inverse() * est_external_wrench_.head(3);
+    if (bridge_mode && (!navigator_->getBridgeActive() || !est_external_wrench_cog.allFinite())) {
+      reset_bridge_observer();
+      return;
+    }
 
     geometry_msgs::WrenchStamped wrench_msg;
-    wrench_msg.header.stamp.fromSec(estimator_->getImuLatestTimeStamp());
+    wrench_msg.header.stamp.fromSec(
+        bridge_mode ? bridge_sample_time : estimator_->getImuLatestTimeStamp());
     wrench_msg.header.frame_id =
         beetle_navigator_->getMyName() +
         std::to_string(beetle_navigator_->getMyID()) + "/cog";
@@ -2315,6 +2369,11 @@ namespace aerial_robot_control
     wrench_msg.wrench.torque.y = est_external_wrench_cog(4);
     wrench_msg.wrench.torque.z = est_external_wrench_cog(5);
     estimate_external_wrench_pub_.publish(wrench_msg);
+    if (bridge_mode) {
+      // The tagged topic and peer cache are inputs to the flight controller.
+      prev_est_wrench_timestamp_ = bridge_sample_time;
+      return;
+    }
 
     beetle::TaggedWrench tagged_wrench;
     tagged_wrench.index = beetle_navigator_->getMyID();

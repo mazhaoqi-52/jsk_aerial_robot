@@ -1,13 +1,30 @@
 <launch>
-  <arg name="mass" default="0.40" doc="Measured total mass of the loaded cart in kg" />
-  <arg name="wheelbase" default="0.24" doc="Distance between the two cart axles in m" />
+  <arg name="real_machine" default="false" />
+  <arg name="simulation" default="$(eval not arg('real_machine'))" />
+  <arg name="myagv" value="$(eval arg('real_machine') and not arg('simulation'))" />
+  <arg name="cart_id" default="96" doc="OptiTrack rigid body ID for the cart" />
+  <arg name="cart_pose_topic" default="$(eval '/load/mocap/pose' if arg('myagv') else '/beetle_bridge/cart/pose')" />
+  <arg name="start_mocap" default="$(eval arg('cart_pose_topic') == '/load/mocap/pose')" />
+  <arg name="mass" default="$(eval 3.6 if arg('myagv') else 0.40)" doc="Total mass in kg, override with the measured loaded mass" />
+  <arg name="wheelbase" default="$(eval 0.213844 if arg('myagv') else 0.24)" doc="Distance between the two cart axles in m" />
   <arg name="front_axle_fraction" default="0.5" />
-  <arg name="cart_pose_topic" default="/beetle_bridge/cart/pose" doc="Stamped world pose of the center between the cart axles, with positive X pointing forward" />
+  <!-- Axle midpoint to tracked origin, expressed in cart axes (+X forward, +Z up), m.
+       First-generation myAGV STEP: the flat top cover is 91.25 mm above the axles. -->
+  <arg name="mocap_offset_x" default="0.0" />
+  <arg name="mocap_offset_y" default="0.0" />
+  <arg name="mocap_offset_z" default="$(eval 0.09125 if arg('myagv') else 0.0)" />
+
+  <include if="$(eval arg('myagv') and arg('start_mocap'))" file="$(find beetle)/launch/aerial_towing_tasks/load_pos.launch">
+    <arg name="real_machine" value="$(arg real_machine)" />
+    <arg name="simulation" value="$(arg simulation)" />
+    <arg name="load_id" value="$(arg cart_id)" />
+  </include>
 
   <node pkg="beetle" type="bridge_load.py" name="bridge_load" ns="beetle_bridge" output="screen">
     <param name="mass" value="$(arg mass)" />
     <param name="wheelbase" value="$(arg wheelbase)" />
     <param name="front_axle_fraction" value="$(arg front_axle_fraction)" />
     <param name="cart_pose_topic" value="$(arg cart_pose_topic)" />
+    <rosparam param="mocap_offset" subst_value="true">[$(arg mocap_offset_x), $(arg mocap_offset_y), $(arg mocap_offset_z)]</rosparam>
   </node>
 </launch>

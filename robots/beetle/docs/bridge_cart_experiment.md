@@ -1,4 +1,4 @@
-# BEETLE 移动载荷仿真
+# BEETLE 移动载荷实验
 
 ## 两端落座过桥
 
@@ -24,9 +24,21 @@ roslaunch beetle bridge_cart.launch module_ids:=1,2,3 mass:=2.00 wheelbase:=0.24
 
 ### 真机
 
-各模块启动时给 `bringup.launch` 传入 `real_machine:=true simulation:=false bridge_mode:=true`，使用实际的 `robot_id` 与配置。桥模式使用现有 Spinal 固件的 `ARM_ON`、`ARM_OFF` 和四轴推力接口。手动完成合体、通过原有 assembly flag 流程登记成员，再使用同一 `set_unified_mode.py`，让两端外侧脚落座后进行 Arming 和 Takeoff。使用 `beetle_bridge.launch cart_pose_topic:=... mass:=... wheelbase:=...` 接入 MoCap 的 `geometry_msgs/PoseStamped`，消息位置为轴间中点，姿态的正 X 指向车头，坐标系为 `world`。前轴静载比例可通过 `front_axle_fraction` 传入。
+各模块启动时给 `bringup.launch` 传入 `real_machine:=true simulation:=false bridge_mode:=true`，使用实际的 `robot_id` 与配置。桥模式使用现有 Spinal 固件的 `ARM_ON`、`ARM_OFF` 和四轴推力接口。手动完成合体、通过原有 assembly flag 流程登记成员，再使用同一 `set_unified_mode.py`，让两端外侧脚落座后进行 Arming 和 Takeoff。确认空桥 `bridge_allocation` 为 `active` 后，启动小车动捕和载荷输入。
+
+```bash
+roslaunch beetle beetle_bridge.launch real_machine:=true simulation:=false cart_id:=96 mass:=3.6
+```
+
+这条命令已包含 `load_pos.launch load_id:=96`，从 `/load/mocap/pose` 接收 `world` 中的 `geometry_msgs/PoseStamped`，将修正后的轴间中点发布到 `/beetle_bridge/load`。用遥控器驾驶实车，无需启动 `bridge_cart.launch`。若已有动捕节点，传入 `start_mocap:=false`，也可以用 `cart_pose_topic` 指定其他话题。
+
+- 真机默认采用[初代 myAGV](https://docs.elephantrobotics.com/docs/myagv-en/2-serialproduct/2.5-myAGV.html) 的标称空车质量 3.6 kg，实验时请传入含配重、标记架的实测总质量。前轴静载占比 `front_axle_fraction` 默认 0.5。
+- 按[初代 STEP](https://download.elephantrobotics.com/Product_3d_files/230918/myAGV_230918.stp) 取前后轴距 `wheelbase:=0.213844` m。动捕刚体坐标轴应与车体一致，+X 向前、+Z 向上。`mocap_offset_x/y/z` 分别表示从轴间中点指向动捕原点的车体系偏移，单位 m。默认原点在该中点正上方的顶盖平面，偏移为 (0, 0, 0.09125)。若原点再高 10 mm，传 `mocap_offset_z:=0.10125`。若原点已经在轴间中点，传 `mocap_offset_z:=0`。仿真默认偏移为零。
+- 每根轴独立判定。模块局部坐标须满足 |x| ≤ 0.27 m、|y| ≤ 0.26 m，轴高相对桥面在 −0.02 至 +0.15 m 之间，才计入该轴的静载份额。这是几何判断，无法检测实际轮胎接触。检查 `/beetle_bridge/diagnostics` 的 `cart_load_on_deck_N`，双轴在桥上时应接近整车重量。收到有效载荷后，位姿过期 0.35 s 会触发停机流程，离桥后也须维持跟踪至停桨。
 
 ### 控制和记录
+
+落座控制激活后，各模块的 `/beetleN/estimated_external_wrench` 与 leader 的 `/assemble/formation_observer/est_ext_wrench` 自动更新，只供记录，无需等待空桥偏置。单机观测量在各自的 `cog` 表达，包含接口作用。整桥以各模块同步位姿差分求总动量，使用上一周期旋翼分配作为已知输入，结果在以整桥质心为原点、按 Arming 航向对齐的水平坐标系 `assembly_cog` 表达。观测量包含两岸反力、小车作用及模型误差，不能直接当作车重或接口力。
 
 Leader 以 20 Hz 为目标频率同步各模块的实测位姿，用已知的车轴载荷和落座脚位置计算截面弯矩、剪力与两岸反力。QP 在接口载荷约束下减小各模块的最大局部 pitch，使用接缝的名义 pitch 刚度预测坡度变化，并要求每岸预测法向反力至少为 20 N。现有 unified reference 向 followers 分发逐旋翼分量，现有 `four_axes/command` 与 Spinal 执行独立推力和倾转。ROS 在 QP 和指令发布处限制单桨矢量幅值至 17 N，电压估计较低时可进一步降额。桥模式经已有 ROS 接口将板端飞行姿态增益和陀螺补偿置零，Spinal 的姿态检查和通信看门狗继续运行。
 

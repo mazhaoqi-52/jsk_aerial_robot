@@ -122,6 +122,15 @@ void FormationMomentumObserver::update(
     const Eigen::VectorXd& allocated_wrench_cog,
     double dt)
 {
+  updateMomentum(formation_mass, cog_rot, formation_mass * vel_w, formation_inertia * omega_cog,
+                 omega_cog, allocated_wrench_cog, dt);
+}
+
+void FormationMomentumObserver::updateMomentum(
+    double formation_mass, const Eigen::Matrix3d& cog_rot,
+    const Eigen::Vector3d& p_lin, const Eigen::Vector3d& p_ang,
+    const Eigen::Vector3d& frame_omega, const Eigen::VectorXd& allocated_wrench_cog, double dt)
+{
   if (!active_) return;
   if (dt <= 0) return;             // sanity: skip backward / zero dt
   if (dt > 0.1) dt = 0.1;          // clamp huge gap (callback stall) instead of dropping the frame
@@ -134,8 +143,6 @@ void FormationMomentumObserver::update(
 
   if (enable_force_observer_)
   {
-    Eigen::Vector3d p_lin = formation_mass * vel_w;
-
     if (!force_initialized_)
     {
       init_linear_momentum_ = p_lin;
@@ -209,16 +216,13 @@ void FormationMomentumObserver::update(
   }
 
   // Angular momentum observer in virtual CoG frame:
-  //   p_ang = I * omega_cog
-  //   N_torque = omega × (I * omega)   (gyroscopic coupling)
+  //   N_torque = frame_omega × p_ang (zero for the fixed bridge axes)
   //   integrate_torque += (tau_known_cog - N_torque + tau_ext_hat) * dt
   //   tau_ext_hat = K_t * (p_ang - p_ang_0 - integrate_torque)
   Eigen::Vector3d residual_torque = Eigen::Vector3d::Zero();
 
   if (enable_torque_observer_)
   {
-    Eigen::Vector3d p_ang = formation_inertia * omega_cog;
-
     if (!torque_initialized_)
     {
       init_angular_momentum_ = p_ang;
@@ -234,7 +238,7 @@ void FormationMomentumObserver::update(
       allocated_torque_cog = allocated_wrench_cog.tail(3);
     }
 
-    Eigen::Vector3d gyroscopic = omega_cog.cross(formation_inertia * omega_cog);
+    Eigen::Vector3d gyroscopic = frame_omega.cross(p_ang);
 
     integrate_term_torque_ += (allocated_torque_cog - gyroscopic + est_ext_torque_cog_) * dt;
 

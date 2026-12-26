@@ -65,11 +65,17 @@ bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& ro
   const Eigen::Index peak = components;
   Constraints C{peak + 1, {}, {}, {}};
   const double inf = OsqpEigen::INFTY;
+  constexpr double kMaxLongitudinalThrust = 2.0;  // N, along the entire bridge
+  constexpr double kTiltWeight = 0.04;
   constexpr double pi = 3.14159265358979323846;
   constexpr int facets = 16;
   const double radius_scale = std::cos(pi / facets);
 
+  // Both rotor axes can project onto bridge X when a module pitches.
+  auto longitudinal = C.row();
   for (Eigen::Index i = 0; i < count; ++i) {
+    longitudinal(2 * i) = rotors[i].zero_direction.x();
+    longitudinal(2 * i + 1) = rotors[i].tilt_direction.x();
     auto row = C.row();
     row(2 * i) = 1.0;
     C.add(row, limits.min_rotor_thrust, inf);
@@ -127,10 +133,15 @@ bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& ro
     C.add(row, -shear_limit - model.interface_shear(i), shear_limit - model.interface_shear(i));
   }
 
+  C.add(longitudinal, -kMaxLongitudinalThrust, kMaxLongitudinalThrust);
+
   Eigen::SparseMatrix<double> hessian(C.variables, C.variables);
   Eigen::VectorXd gradient = Eigen::VectorXd::Zero(C.variables);
   // OSQP uses 0.5 * f' P f + q' f. The peak variable is not a rotor component.
-  for (Eigen::Index i = 0; i < peak; ++i) hessian.insert(i, i) = 5e-3 + rate_weight;
+  for (Eigen::Index i = 0; i < count; ++i) {
+    hessian.insert(2 * i, 2 * i) = 5e-3 + rate_weight;
+    hessian.insert(2 * i + 1, 2 * i + 1) = 5e-3 + rate_weight + kTiltWeight;
+  }
   gradient.head(components) = -rate_weight * previous;
   gradient(peak) = 1.0;
   Eigen::MatrixXd dense(C.rows.size(), C.variables);
@@ -170,6 +181,7 @@ bool minimizePeak(const BridgeBalance& model, const std::vector<BridgeRotor>& ro
   if (!enforceActuatorLimits(rotors, candidate)) return false;
   const Eigen::VectorXd feet = model.foot_force + model.foot_per_thrust * candidate;
   constexpr double tolerance = 1e-3;
+  if (std::abs(longitudinal.head(components).dot(candidate)) > kMaxLongitudinalThrust + tolerance) return false;
   if (feet(2) + feet(5) < limits.min_support_force - tolerance ||
       feet(8) + feet(11) < limits.min_support_force - tolerance) return false;
   for (Eigen::Index foot = 0; foot < 4; ++foot) {

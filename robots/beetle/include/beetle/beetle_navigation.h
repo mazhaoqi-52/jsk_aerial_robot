@@ -207,6 +207,8 @@ namespace aerial_robot_navigation
 
   private:
     bool bridge_mode_ = false;
+    bool bridge_ready_to_arm_ = false;
+    bool bridgeReadyToArm(const std::vector<int>& ids, bool warn);
     std::vector<ros::Subscriber> bridge_state_subs_;
     std::mutex bridge_peer_states_mutex_;
     std::map<int, std::pair<uint8_t, ros::Time>> bridge_peer_states_;

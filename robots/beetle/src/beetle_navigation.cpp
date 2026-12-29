@@ -73,21 +73,19 @@ void BeetleNavigator::bridgePeerStateCallback(const std_msgs::UInt8ConstPtr& msg
   bridge_peer_states_[id] = {msg->data, ros::Time::now()};
 }
 
-bool BeetleNavigator::bridgeReady(bool starting)
+bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
 {
-  const auto ids = getAssemblyIds();
   const int role = getModuleState();
-  const int leader_id = getLeaderID();
   if (!getCurrentAssembled() || (role != LEADER && role != FOLLOWER) || ids.size() < 2 ||
-      std::find(ids.begin(), ids.end(), leader_id) == ids.end() ||
+      std::find(ids.begin(), ids.end(), getLeaderID()) == ids.end() ||
       std::find(ids.begin(), ids.end(), my_id_) == ids.end()) {
-    ROS_WARN_THROTTLE(1.0, "Supported bridge requires a registered Beetle formation");
+    if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a registered Beetle formation");
     return false;
   }
   if (!estimator_->getStateStatus(State::X_BASE, estimate_mode_) ||
       !estimator_->getStateStatus(State::Y_BASE, estimate_mode_) ||
       !estimator_->getStateStatus(State::Z_BASE, estimate_mode_)) {
-    ROS_WARN_THROTTLE(1.0, "Supported bridge requires a valid local position estimate");
+    if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a valid local position estimate");
     return false;
   }
 
@@ -97,7 +95,7 @@ bool BeetleNavigator::bridgeReady(bool starting)
     bool bridge_mode = false;
     if (!nh_.getParamCached("/" + module + "/controller/unified_control_mode", unified) || !unified ||
         !nh_.getParamCached("/" + module + "/navigation/bridge_mode", bridge_mode) || !bridge_mode) {
-      ROS_WARN_THROTTLE(1.0, "Supported bridge requires bridge mode and unified control on %s", module.c_str());
+      if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires bridge mode and unified control on %s", module.c_str());
       return false;
     }
     try {
@@ -108,15 +106,21 @@ bool BeetleNavigator::bridgeReady(bool starting)
       if (pose.header.stamp.isZero() || std::abs(age) > kBridgeStateMaxAge ||
           !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
           !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {
-        ROS_WARN_THROTTLE(1.0, "Supported bridge requires a fresh pose on %s", module.c_str());
+        if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a fresh pose on %s", module.c_str());
         return false;
       }
     } catch (const tf2::TransformException& error) {
-      ROS_WARN_THROTTLE(1.0, "Supported bridge pose unavailable: %s", error.what());
+      if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge pose unavailable: %s", error.what());
       return false;
     }
   }
+  return true;
+}
 
+bool BeetleNavigator::bridgeReady(bool starting)
+{
+  const auto ids = getAssemblyIds();
+  if (!bridgeReadyToArm(ids, true)) return false;
   if (!starting) return true;
   std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
   if (!bridgePeersReady(ids, true)) {
@@ -954,6 +958,12 @@ void BeetleNavigator::update()
   calculateAndPublishAssemblyCoGOdom();
   
   GimbalrotorNavigator::update();
+  if (getBridgeMode()) {
+    // Announce readiness locally. Arming still rechecks the current conditions.
+    const bool ready = getNaviState() == ARM_OFF_STATE && bridgeReadyToArm(getAssemblyIds(), false);
+    if (ready && !bridge_ready_to_arm_) ROS_INFO("[%s] Bridge is ready", nh_.getNamespace().c_str());
+    bridge_ready_to_arm_ = ready;
+  }
   setControlFlag((getNaviState() == HOVER_STATE || getNaviState() == TAKEOFF_STATE || getNaviState() == LAND_STATE) ? true : false);
   if (!getBridgeMode()) convertTargetPosFromCoG2CoM();
   land_height_ = getInitHeight();

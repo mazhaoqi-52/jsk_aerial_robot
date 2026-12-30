@@ -73,6 +73,13 @@ void BeetleNavigator::bridgePeerStateCallback(const std_msgs::UInt8ConstPtr& msg
   bridge_peer_states_[id] = {msg->data, ros::Time::now()};
 }
 
+bool BeetleNavigator::hasBridgePositionEstimate() const
+{
+  return estimator_->getStateStatus(State::X_BASE, estimate_mode_) &&
+         estimator_->getStateStatus(State::Y_BASE, estimate_mode_) &&
+         estimator_->getStateStatus(State::Z_BASE, estimate_mode_);
+}
+
 bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
 {
   const int role = getModuleState();
@@ -82,9 +89,7 @@ bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
     if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a registered Beetle formation");
     return false;
   }
-  if (!estimator_->getStateStatus(State::X_BASE, estimate_mode_) ||
-      !estimator_->getStateStatus(State::Y_BASE, estimate_mode_) ||
-      !estimator_->getStateStatus(State::Z_BASE, estimate_mode_)) {
+  if (!hasBridgePositionEstimate()) {
     if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a valid local position estimate");
     return false;
   }
@@ -959,9 +964,23 @@ void BeetleNavigator::update()
   
   GimbalrotorNavigator::update();
   if (getBridgeMode()) {
-    // Announce readiness locally. Arming still rechecks the current conditions.
-    const bool ready = getNaviState() == ARM_OFF_STATE && bridgeReadyToArm(getAssemblyIds(), false);
-    if (ready && !bridge_ready_to_arm_) ROS_INFO("[%s] Bridge is ready", nh_.getNamespace().c_str());
+    const bool disarmed = getNaviState() == ARM_OFF_STATE;
+    if (disarmed && !bridge_module_ready_announced_ && hasBridgePositionEstimate()) {
+      ROS_INFO("\n\n ======================\n"
+               " Module %d is ready !!!\n"
+               " ======================\n",
+               my_id_);
+      bridge_module_ready_announced_ = true;
+    }
+
+    // Recheck the whole formation even after announcing local readiness.
+    const bool ready = disarmed && bridgeReadyToArm(getAssemblyIds(), false);
+    if (ready && !bridge_ready_to_arm_) {
+      ROS_INFO("\n\n =============================\n"
+               " [%s] Bridge is ready !!!\n"
+               " =============================\n",
+               nh_.getNamespace().c_str());
+    }
     bridge_ready_to_arm_ = ready;
   }
   setControlFlag((getNaviState() == HOVER_STATE || getNaviState() == TAKEOFF_STATE || getNaviState() == LAND_STATE) ? true : false);

@@ -13,6 +13,7 @@ namespace aerial_robot_control
 namespace
 {
 constexpr double kPlanPeriod = 0.05;
+constexpr double kBridgeStartupGrace = 0.5;
 constexpr double kPoseMaxAge = 0.20;
 constexpr double kFootOffset = 0.2406;
 constexpr double kSoleHeight = -0.063;
@@ -343,7 +344,9 @@ void BeetleController::runBridgeControl(bool is_leader)
   const ros::Time now = ros::Time::now();
   control_timestamp_ = now.toSec();
   if (bridge_started_.isZero()) bridge_started_ = now;
-  const bool starting = (now - bridge_started_).toSec() < 0.3;
+  // Allow peers to enter HOVER and establish the first reference subscription.
+  // Once a command has been sent, apply the normal watchdogs immediately.
+  const bool starting = !bridge_command_sent_ && (now - bridge_started_).toSec() < kBridgeStartupGrace;
   bool ready = false;
   BeetleUnifiedController::BridgeSample sample;
   unified_controller_->publishBridgeThrustLimit();
@@ -378,6 +381,7 @@ void BeetleController::runBridgeControl(bool is_leader)
         unified_controller_->acceptBridgeAllocation(bridge_reference_ids_, bridge_reference_force_);
   }
   if (ready && publishLocalUnifiedCommand()) {
+    bridge_command_sent_ = true;
     ++unified_transition_count_;
     publishUnifiedHeartbeat("bridge_command", now.toSec());
     if (is_leader && !sample.stamp.isZero() && sample.stamp != previous_bridge_sample_.stamp) {

@@ -1149,6 +1149,7 @@ namespace aerial_robot_control
       if (!beetle_navigator_->getBridgeActive()) bridge_load_ = beetle::BridgeLoad();
     }
     bridge_started_ = ros::Time(0);
+    bridge_command_sent_ = false;
     bridge_last_plan_ = ros::Time(0);
     if (beetle_navigator_->getBridgeMode()) {
       unified_controller_->resetBridgeAllocation();

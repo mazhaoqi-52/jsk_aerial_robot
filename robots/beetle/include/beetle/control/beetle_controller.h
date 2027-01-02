@@ -227,6 +227,7 @@ namespace aerial_robot_control
     std::vector<uint8_t> bridge_reference_ids_;
     std::vector<double> bridge_reference_force_;
     ros::Time bridge_started_, bridge_last_plan_;
+    bool bridge_command_sent_ = false;
     ros::Time bridge_first_spinal_setup_, bridge_last_spinal_setup_;
     void unifiedPeerHeartbeatCallback(const diagnostic_msgs::KeyValue::ConstPtr& msg, int module_id);
     void ensureUnifiedReferenceSubscription();

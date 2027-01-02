@@ -36,6 +36,12 @@ roslaunch beetle beetle_bridge.launch real_machine:=true simulation:=false cart_
 - 按[初代 STEP](https://download.elephantrobotics.com/Product_3d_files/230918/myAGV_230918.stp) 取前后轴距 `wheelbase:=0.213844` m。动捕刚体坐标轴应与车体一致，+X 向前、+Z 向上。`mocap_offset_x/y/z` 分别表示从轴间中点指向动捕原点的车体系偏移，单位 m。默认原点在该中点正上方的顶盖平面，偏移为 (0, 0, 0.09125)。若原点再高 10 mm，传 `mocap_offset_z:=0.10125`。若原点已经在轴间中点，传 `mocap_offset_z:=0`。仿真默认偏移为零。
 - 每根轴独立判定。模块局部坐标须满足 |x| ≤ 0.27 m、|y| ≤ 0.26 m，轴高相对桥面在 −0.02 至 +0.15 m 之间，才计入该轴的静载份额。这是几何判断，无法检测实际轮胎接触。检查 `/beetle_bridge/diagnostics` 的 `cart_load_on_deck_N`，双轴在桥上时应接近整车重量。收到有效载荷后，位姿过期 0.35 s 会触发停机流程，离桥后也须维持跟踪至停桨。
 
+### 就绪提示与启动超时
+
+- 每台模块在未解锁、本机 XYZ 定位有效且没有三级传感器故障时显示一次 `Module N is ready`。完成合体并开启统一控制后，各模块还会检查整桥的模式、TF 和定位健康状态。全部模块均未解锁且检查通过时显示 `Bridge is ready`。
+- 所有参与模块需要使用支持 `/beetleN/bridge/module_status` 的版本。对端状态缺失、超过 0.5 s 或 `estimator_ready` 为假时，整桥就绪提示、解锁和启动检查都不会通过。三级传感器故障会被状态估计器锁存。排除故障、恢复数据后，需重新启动故障模块的 bringup 并重新确认合体和统一控制状态。
+- 每个模块首次进入桥控制循环后，最多等待 0.5 s，供同伴进入 `HOVER` 并建立首条控制指令。该模块一旦成功发布首条指令，启动宽限期立即结束。Follower 对参考指令的有效期仍为 0.20 s。
+
 ### 控制和记录
 
 落座控制激活后，各模块的 `/beetleN/estimated_external_wrench` 与 leader 的 `/assemble/formation_observer/est_ext_wrench` 自动更新，只供记录，无需等待空桥偏置。单机观测量在各自的 `cog` 表达，包含接口作用。整桥以各模块同步位姿差分求总动量，使用上一周期旋翼分配作为已知输入，结果在以整桥质心为原点、按 Arming 航向对齐的水平坐标系 `assembly_cog` 表达。观测量包含两岸反力、小车作用及模型误差，不能直接当作车重或接口力。

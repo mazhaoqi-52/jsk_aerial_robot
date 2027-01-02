@@ -51,6 +51,9 @@ void BeetleNavigator::initialize(ros::NodeHandle nh, ros::NodeHandle nhp,
 
   beetle_robot_model_ = boost::dynamic_pointer_cast<BeetleRobotModel>(robot_model);
 
+  if (getBridgeMode())
+    bridge_module_status_pub_ = nh_.advertise<beetle::BridgeModuleStatus>("bridge/module_status", 1);
+
   for(int i = 0; i < max_modules_num_; i++){
     std::string module_name  = string("/") + getMyName() + std::to_string(i+1);
     assembly_flag_subs_.insert(make_pair(module_name, nh_.subscribe( module_name + string("/assembly_flag"), 1, &BeetleNavigator::assemblyFlagCallback, this)));
@@ -59,6 +62,9 @@ void BeetleNavigator::initialize(ros::NodeHandle nh, ros::NodeHandle nhp,
     module_model_subs_.insert(make_pair(module_name, nh_.subscribe( module_name + string("/unified_control/module_model"), 1, &BeetleNavigator::moduleModelCallback, this)));
     assembly_flags_.insert(std::make_pair(i+1,false));
     if (getBridgeMode() && i + 1 != my_id_) {
+      bridge_state_subs_.push_back(nh_.subscribe<beetle::BridgeModuleStatus>(
+          module_name + "/bridge/module_status", 1,
+          boost::bind(&BeetleNavigator::bridgeModuleStatusCallback, this, _1, i + 1)));
       bridge_state_subs_.push_back(nh_.subscribe<std_msgs::UInt8>(
           module_name + "/flight_state", 1,
           boost::bind(&BeetleNavigator::bridgePeerStateCallback, this, _1, i + 1)));
@@ -73,15 +79,24 @@ void BeetleNavigator::bridgePeerStateCallback(const std_msgs::UInt8ConstPtr& msg
   bridge_peer_states_[id] = {msg->data, ros::Time::now()};
 }
 
-bool BeetleNavigator::hasBridgePositionEstimate() const
+void BeetleNavigator::bridgeModuleStatusCallback(const beetle::BridgeModuleStatusConstPtr& msg, int id)
 {
-  return estimator_->getStateStatus(State::X_BASE, estimate_mode_) &&
+  std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
+  bridge_peer_status_[id] = *msg;
+}
+
+bool BeetleNavigator::bridgeEstimatorReady() const
+{
+  // The IMU can keep the fused position and TF fresh after a mocap timeout.
+  return estimator_->getUnhealthLevel() < Sensor::UNHEALTH_LEVEL3 &&
+         estimator_->getStateStatus(State::X_BASE, estimate_mode_) &&
          estimator_->getStateStatus(State::Y_BASE, estimate_mode_) &&
          estimator_->getStateStatus(State::Z_BASE, estimate_mode_);
 }
 
-bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
+bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, BridgeCheck check)
 {
+  const bool warn = check == BridgeCheck::Command;
   const int role = getModuleState();
   if (!getCurrentAssembled() || (role != LEADER && role != FOLLOWER) || ids.size() < 2 ||
       std::find(ids.begin(), ids.end(), getLeaderID()) == ids.end() ||
@@ -89,9 +104,27 @@ bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
     if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a registered Beetle formation");
     return false;
   }
-  if (!hasBridgePositionEstimate()) {
-    if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a valid local position estimate");
+  if (!bridgeEstimatorReady()) {
+    if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge requires a healthy local position estimator (level=%d)",
+                               estimator_->getUnhealthLevel());
     return false;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
+    const ros::Time now = ros::Time::now();
+    for (int id : ids) {
+      if (id == my_id_) continue;
+      const auto peer = bridge_peer_status_.find(id);
+      if (peer == bridge_peer_status_.end() || peer->second.header.stamp.isZero() ||
+          std::abs((now - peer->second.header.stamp).toSec()) > kBridgeStateMaxAge ||
+          !peer->second.estimator_ready) {
+        if (warn) ROS_WARN_THROTTLE(1.0, "Supported bridge missing fresh, healthy estimator status from module %d", id);
+        return false;
+      }
+      // During a shared arming command another module may already be arming.
+      if (check == BridgeCheck::Announce && !peer->second.disarmed) return false;
+    }
   }
 
   for (int id : ids) {
@@ -125,7 +158,7 @@ bool BeetleNavigator::bridgeReadyToArm(const std::vector<int>& ids, bool warn)
 bool BeetleNavigator::bridgeReady(bool starting)
 {
   const auto ids = getAssemblyIds();
-  if (!bridgeReadyToArm(ids, true)) return false;
+  if (!bridgeReadyToArm(ids, BridgeCheck::Command)) return false;
   if (!starting) return true;
   std::lock_guard<std::mutex> lock(bridge_peer_states_mutex_);
   if (!bridgePeersReady(ids, true)) {
@@ -964,8 +997,16 @@ void BeetleNavigator::update()
   
   GimbalrotorNavigator::update();
   if (getBridgeMode()) {
-    const bool disarmed = getNaviState() == ARM_OFF_STATE;
-    if (disarmed && !bridge_module_ready_announced_ && hasBridgePositionEstimate()) {
+    beetle::BridgeModuleStatus status;
+    status.header.stamp = ros::Time::now();
+    status.disarmed = getNaviState() == ARM_OFF_STATE;
+    status.estimator_ready = bridgeEstimatorReady();
+    bridge_module_status_pub_.publish(status);
+    if (status.disarmed && estimator_->getUnhealthLevel() >= Sensor::UNHEALTH_LEVEL3) {
+      ROS_WARN_ONCE("[%s] Bridge not ready. Level 3 sensor fault latched. Restore sensor data and restart this module's bringup.",
+                    nh_.getNamespace().c_str());
+    }
+    if (status.disarmed && !bridge_module_ready_announced_ && status.estimator_ready) {
       ROS_INFO("\n\n ======================\n"
                " Module %d is ready !!!\n"
                " ======================\n",
@@ -974,7 +1015,7 @@ void BeetleNavigator::update()
     }
 
     // Recheck the whole formation even after announcing local readiness.
-    const bool ready = disarmed && bridgeReadyToArm(getAssemblyIds(), false);
+    const bool ready = status.disarmed && bridgeReadyToArm(getAssemblyIds(), BridgeCheck::Announce);
     if (ready && !bridge_ready_to_arm_) {
       ROS_INFO("\n\n =============================\n"
                " [%s] Bridge is ready !!!\n"

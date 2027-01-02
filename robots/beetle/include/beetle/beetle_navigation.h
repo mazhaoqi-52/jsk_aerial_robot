@@ -4,6 +4,7 @@
 
 #include <gimbalrotor/gimbalrotor_navigation.h>
 #include <beetle/model/beetle_robot_model.h>
+#include <beetle/BridgeModuleStatus.h>
 #include <beetle/ModuleModel.h>
 #include <diagnostic_msgs/KeyValue.h>
 #include <tf2_ros/transform_listener.h>
@@ -209,8 +210,12 @@ namespace aerial_robot_navigation
     bool bridge_mode_ = false;
     bool bridge_module_ready_announced_ = false;
     bool bridge_ready_to_arm_ = false;
-    bool hasBridgePositionEstimate() const;
-    bool bridgeReadyToArm(const std::vector<int>& ids, bool warn);
+    enum class BridgeCheck { Announce, Command };
+    bool bridgeEstimatorReady() const;
+    bool bridgeReadyToArm(const std::vector<int>& ids, BridgeCheck check);
+    ros::Publisher bridge_module_status_pub_;
+    std::map<int, beetle::BridgeModuleStatus> bridge_peer_status_;
+    void bridgeModuleStatusCallback(const beetle::BridgeModuleStatusConstPtr& msg, int id);
     std::vector<ros::Subscriber> bridge_state_subs_;
     std::mutex bridge_peer_states_mutex_;
     std::map<int, std::pair<uint8_t, ros::Time>> bridge_peer_states_;

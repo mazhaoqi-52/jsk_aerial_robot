@@ -23,6 +23,7 @@ find_package(gazebo REQUIRED)
 
 add_message_files(FILES
   BridgeLoad.msg
+  BridgeModuleStatus.msg
   ModuleModel.msg
   TaggedWrench.msg
   TaggedWrenches.msg
